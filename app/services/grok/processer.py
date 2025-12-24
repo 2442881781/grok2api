@@ -179,6 +179,7 @@ class GrokResponseProcessor:
 
                 try:
                     data = orjson.loads(chunk)
+                    logger.info(f"[Processor] 原始响应: {chunk[:500]}..." if len(chunk) > 500 else f"[Processor] 原始响应: {chunk}")
 
                     # 错误检查
                     if error := data.get("error"):
@@ -229,6 +230,13 @@ class GrokResponseProcessor:
                     # 图片模式
                     if grok_resp.get("imageAttachmentInfo"):
                         is_image = True
+                        logger.info(f"[Processor] 检测到图片模式: imageAttachmentInfo")
+
+                    # 检查 modelResponse 中是否有图片
+                    if model_resp := grok_resp.get("modelResponse"):
+                        if img_urls := model_resp.get("generatedImageUrls"):
+                            logger.info(f"[Processor] modelResponse 中发现图片: {img_urls}")
+                            is_image = True
 
                     token = grok_resp.get("token", "")
 
@@ -237,26 +245,22 @@ class GrokResponseProcessor:
                         if model_resp := grok_resp.get("modelResponse"):
                             image_mode = setting.global_config.get("image_mode", "url")
                             content = ""
+                            generated_urls = model_resp.get("generatedImageUrls", [])
+                            logger.info(f"[Processor] 图片模式: {image_mode}, 生成的图片URLs: {generated_urls}")
 
-                            for img in model_resp.get("generatedImageUrls", []):
+                            for img in generated_urls:
                                 try:
+                                    logger.info(f"[Processor] 开始处理图片: {img}")
                                     if image_mode == "base64":
                                         # Base64模式 - 分块发送
+                                        logger.info(f"[Processor] 开始下载图片转base64: /{img}")
                                         base64_str = await image_cache_service.download_base64(f"/{img}", auth_token)
+                                        logger.info(f"[Processor] base64结果: {len(base64_str) if base64_str else 'None'}")
                                         if base64_str:
-                                            # 分块发送大数据
-                                            if not base64_str.startswith("data:"):
-                                                parts = base64_str.split(",", 1)
-                                                if len(parts) == 2:
-                                                    yield make_chunk(f"![Generated Image](data:{parts[0]},")
-                                                    # 8KB分块
-                                                    for i in range(0, len(parts[1]), 8192):
-                                                        yield make_chunk(parts[1][i:i+8192])
-                                                    yield make_chunk(")\n")
-                                                else:
-                                                    yield make_chunk(f"![Generated Image]({base64_str})\n")
-                                            else:
-                                                yield make_chunk(f"![Generated Image]({base64_str})\n")
+                                            logger.info(f"[Processor] 发送base64图片，长度: {len(base64_str)}, 前缀: {base64_str[:50]}")
+                                            # 直接发送完整的 base64 图片
+                                            yield make_chunk(f"![Generated Image]({base64_str})\n")
+                                            logger.info(f"[Processor] 图片已发送")
                                         else:
                                             yield make_chunk(f"![Generated Image](https://assets.grok.com/{img})\n")
                                     else:

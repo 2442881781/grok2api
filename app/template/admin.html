@@ -285,6 +285,8 @@
           class="tab-btn border-b-2 border-primary text-sm font-medium py-3 px-1">Token 管理</button>
         <button onclick="switchTab('settings')" id="tabSettings"
           class="tab-btn border-b-2 border-transparent text-sm font-medium py-3 px-1">Setting 配置</button>
+        <button onclick="switchTab('chat')" id="tabChat"
+          class="tab-btn border-b-2 border-transparent text-sm font-medium py-3 px-1">Chat 测试</button>
       </nav>
     </div>
 
@@ -743,6 +745,125 @@
         </div>
       </div>
     </div>
+
+    <!-- Chat 测试面板 -->
+    <div id="panelChat" class="hidden">
+      <div class="grid gap-6 lg:grid-cols-4">
+        <!-- 左侧配置区 -->
+        <div class="lg:col-span-1 space-y-4">
+          <div class="rounded-lg border border-border bg-background p-4">
+            <h3 class="text-sm font-semibold mb-4">请求配置</h3>
+            <div class="space-y-4">
+              <div class="space-y-2">
+                <label class="text-sm font-medium text-muted-foreground">模型</label>
+                <select id="chatModel" onchange="onModelChange()"
+                  class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring">
+                  <optgroup label="文本模型">
+                    <option value="grok-4.1">grok-4.1</option>
+                    <option value="grok-4.1-thinking">grok-4.1-thinking</option>
+                    <option value="grok-4-1-fast-reasoning">grok-4-1-fast-reasoning</option>
+                    <option value="grok-4-1-fast-non-reasoning">grok-4-1-fast-non-reasoning</option>
+                    <option value="grok-4-fast">grok-4-fast</option>
+                    <option value="grok-4-fast-expert">grok-4-fast-expert</option>
+                    <option value="grok-4-expert">grok-4-expert</option>
+                    <option value="grok-4-heavy">grok-4-heavy (Super)</option>
+                    <option value="grok-3-fast">grok-3-fast</option>
+                  </optgroup>
+                  <optgroup label="图片/视频模型">
+                    <option value="grok-imagine-0.9">grok-imagine-0.9 (视频生成)</option>
+                  </optgroup>
+                </select>
+              </div>
+              <div class="space-y-2">
+                <label class="text-sm font-medium text-muted-foreground">流式输出</label>
+                <select id="chatStream"
+                  class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring">
+                  <option value="true">是</option>
+                  <option value="false">否</option>
+                </select>
+              </div>
+              <div class="space-y-2">
+                <label class="text-sm font-medium text-muted-foreground">API Key (可选)</label>
+                <input id="chatApiKey" type="password" placeholder="留空使用默认配置"
+                  class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring">
+              </div>
+            </div>
+          </div>
+          <div class="rounded-lg border border-border bg-background p-4">
+            <h3 class="text-sm font-semibold mb-2">状态信息</h3>
+            <div class="text-xs space-y-1 text-muted-foreground">
+              <div>状态: <span id="chatStatus" class="text-foreground">就绪</span></div>
+              <div>耗时: <span id="chatDuration" class="text-foreground">-</span></div>
+              <div>Tokens: <span id="chatTokens" class="text-foreground">-</span></div>
+            </div>
+          </div>
+          <!-- 图片上传区域 -->
+          <div class="rounded-lg border border-border bg-background p-4">
+            <h3 class="text-sm font-semibold mb-3">图片上传</h3>
+            <div class="space-y-3">
+              <div id="imageDropZone"
+                class="border-2 border-dashed border-input rounded-lg p-4 text-center cursor-pointer hover:border-primary transition-colors"
+                onclick="document.getElementById('imageFileInput').click()"
+                ondragover="event.preventDefault(); this.classList.add('border-primary', 'bg-muted')"
+                ondragleave="this.classList.remove('border-primary', 'bg-muted')"
+                ondrop="handleImageDrop(event)">
+                <input type="file" id="imageFileInput" accept="image/*" class="hidden" onchange="handleImageSelect(event)" multiple>
+                <svg class="mx-auto h-8 w-8 text-muted-foreground mb-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z"></path>
+                </svg>
+                <p class="text-xs text-muted-foreground">点击或拖拽上传图片</p>
+                <p class="text-xs text-muted-foreground mt-1">支持多张图片 / 视频模型仅限1张</p>
+              </div>
+              <!-- 图片预览 -->
+              <div id="imagePreviewContainer" class="hidden">
+                <div class="flex items-center justify-between mb-2">
+                  <span class="text-xs text-muted-foreground">已选择 <span id="imageCount">0</span> 张图片</span>
+                  <button onclick="clearImages()" class="text-xs text-red-500 hover:text-red-600">清除全部</button>
+                </div>
+                <div id="imagePreviewList" class="grid grid-cols-3 gap-2"></div>
+              </div>
+            </div>
+          </div>
+          <!-- 提示信息 -->
+          <div id="modelTips" class="rounded-lg border border-border bg-muted/50 p-3 text-xs text-muted-foreground hidden">
+            <div class="font-medium mb-1">💡 视频生成提示</div>
+            <div>1. 上传1张图片作为起始帧</div>
+            <div>2. 输入提示词描述动作</div>
+            <div>3. 生成需要较长时间</div>
+          </div>
+        </div>
+
+        <!-- 右侧聊天区 -->
+        <div class="lg:col-span-3">
+          <div class="rounded-lg border border-border bg-background flex flex-col" style="height: 600px;">
+            <!-- 消息区域 -->
+            <div id="chatMessages" class="flex-1 overflow-y-auto p-4 space-y-4">
+              <div class="text-center text-muted-foreground text-sm py-8">
+                发送消息开始测试 API
+              </div>
+            </div>
+            <!-- 输入区域 -->
+            <div class="border-t border-border p-4">
+              <div class="flex gap-3">
+                <textarea id="chatInput" rows="2" placeholder="输入消息..."
+                  class="flex-1 rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring resize-none"
+                  onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendChatMessage()}"></textarea>
+                <div class="flex flex-col gap-2">
+                  <button onclick="sendChatMessage()" id="chatSendBtn"
+                    class="inline-flex items-center justify-center rounded-md text-sm font-medium bg-primary text-primary-foreground hover:bg-primary/90 h-9 px-4">
+                    发送
+                  </button>
+                  <button onclick="clearChatMessages()"
+                    class="inline-flex items-center justify-center rounded-md text-sm font-medium border border-input bg-background hover:bg-accent h-9 px-4">
+                    清空
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
   </main>
 
   <!-- 编辑信息模态框 -->
@@ -867,7 +988,7 @@
     const exportSelected = () => { if (!selectedTokens.size) return showToast('请先选择要导出的 Token', 'error'); const sd = allTokens.filter(t => selectedTokens.has(t.token)), csv = [['Token', '类型', '状态', '普通调用剩余', '高级调用剩余', '创建时间'].join(','), ...sd.map(t => [`"${t.token}"`, t.token_type === 'sso' ? 'SSO' : 'SuperSSO', t.status, t.remaining_queries === -1 ? '未使用' : t.remaining_queries, t.heavy_remaining_queries === -1 ? '未使用' : t.heavy_remaining_queries, `"${t.created_time ? new Date(t.created_time).toLocaleString('zh-CN') : '-'}"`].join(','))].join('\n'), l = document.createElement('a'); l.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' })); l.download = `grok_tokens_${new Date().toISOString().slice(0, 10)}.csv`; l.style.display = 'none'; document.body.appendChild(l); l.click(); document.body.removeChild(l); URL.revokeObjectURL(l.href); showToast(`已导出 ${selectedTokens.size} 个 Token`, 'success') }
     showToast = (m, t = 'info') => { const d = document.createElement('div'), bc = { success: 'bg-green-600', error: 'bg-destructive', info: 'bg-primary' }; d.className = `fixed bottom-4 right-4 ${bc[t] || bc.info} text-white px-4 py-2.5 rounded-lg shadow-lg text-sm font-medium z-50 animate-slide-up`; d.textContent = m; document.body.appendChild(d); setTimeout(() => { d.style.opacity = '0'; d.style.transition = 'opacity .3s'; setTimeout(() => d.parentNode && document.body.removeChild(d), 300) }, 2000) }
     logout = async () => { if (!confirm('确定要退出登录吗?')) return; try { await apiRequest('/api/logout', { method: 'POST' }) } catch (e) { console.error('登出失败:', e) } finally { localStorage.removeItem('adminToken'); location.href = '/login' } },
-      switchTab = t => { const cap = n => n.charAt(0).toUpperCase() + n.slice(1);['tokens', 'settings'].forEach(n => { const active = n === t; $(`panel${cap(n)}`).classList.toggle('hidden', !active); $(`tab${cap(n)}`).classList.toggle('border-primary', active); $(`tab${cap(n)}`).classList.toggle('text-primary', active); $(`tab${cap(n)}`).classList.toggle('border-transparent', !active); $(`tab${cap(n)}`).classList.toggle('text-muted-foreground', !active) }); t === 'settings' && loadSettings() },
+      switchTab = t => { const cap = n => n.charAt(0).toUpperCase() + n.slice(1);['tokens', 'settings', 'chat'].forEach(n => { const active = n === t; $(`panel${cap(n)}`).classList.toggle('hidden', !active); $(`tab${cap(n)}`).classList.toggle('border-primary', active); $(`tab${cap(n)}`).classList.toggle('text-primary', active); $(`tab${cap(n)}`).classList.toggle('border-transparent', !active); $(`tab${cap(n)}`).classList.toggle('text-muted-foreground', !active) }); t === 'settings' && loadSettings() },
       updateCacheProxyReadonly = () => { const proxyUrl = $('cfgProxyUrl').value.trim(), cacheProxyInput = $('cfgCacheProxyUrl'); if (proxyUrl) { cacheProxyInput.readOnly = false; cacheProxyInput.classList.remove('bg-muted'); cacheProxyInput.placeholder = 'socks5://username:password@127.0.0.1:7890' } else { cacheProxyInput.readOnly = true; cacheProxyInput.classList.add('bg-muted'); cacheProxyInput.value = ''; cacheProxyInput.placeholder = '设置服务代理后自动启用' } },
       updateStatsigIdState = () => { const dynamicToggle = $('cfgDynamicStatsig'), statsigInput = $('cfgStatsigId'); if (dynamicToggle.checked) { statsigInput.disabled = true; statsigInput.classList.add('bg-muted', 'text-muted-foreground'); statsigInput.placeholder = '已启用动态生成' } else { statsigInput.disabled = false; statsigInput.classList.remove('bg-muted', 'text-muted-foreground'); statsigInput.placeholder = '' } },
       loadSettings = async () => { try { const r = await apiRequest('/api/settings'); if (!r) return; const d = await r.json(); if (d.success) { const g = d.data.global, k = d.data.grok; const cfClearance = k.cf_clearance || ''; const cleanCfDisplay = cfClearance.startsWith('cf_clearance=') ? cfClearance.split('cf_clearance=')[1] : cfClearance; $('cfgAdminUser').value = g.admin_username || ''; $('cfgAdminPass').value = ''; $('cfgLogLevel').value = g.log_level || 'DEBUG'; $('cfgImageCacheMaxSize').value = g.image_cache_max_size_mb || 500; $('cfgVideoCacheMaxSize').value = g.video_cache_max_size_mb || 1000; $('cfgImageMode').value = g.image_mode || 'url'; $('cfgBaseUrl').value = g.base_url || ''; $('cfgApiKey').value = k.api_key || ''; $('cfgProxyUrl').value = k.proxy_url || ''; $('cfgProxyPoolUrl').value = k.proxy_pool_url || ''; $('cfgProxyPoolInterval').value = k.proxy_pool_interval || 300; $('cfgCacheProxyUrl').value = k.cache_proxy_url || ''; $('cfgCfClearance').value = cleanCfDisplay; $('cfgStatsigId').value = k.x_statsig_id || ''; $('cfgDynamicStatsig').checked = k.dynamic_statsig !== false; updateStatsigIdState(); $('cfgFilteredTags').value = k.filtered_tags || ''; $('cfgShowThinking').value = k.show_thinking !== false ? 'true' : 'false'; $('cfgTemporary').value = k.temporary !== false ? 'true' : 'false'; $('cfgStreamChunkTimeout').value = k.stream_chunk_timeout || 120; $('cfgStreamFirstResponseTimeout').value = k.stream_first_response_timeout || 30; $('cfgStreamTotalTimeout').value = k.stream_total_timeout || 600; $('cfgRetryStatusCodes').value = (k.retry_status_codes || [401, 429]).join(','); updateCacheProxyReadonly(); await loadCacheSize() } } catch (e) { console.error('加载配置失败:', e); showToast('加载配置失败', 'error') } },
@@ -881,6 +1002,366 @@
     updateHoverCardPosition = c => { const t = c.querySelector('.hover-card-trigger'), ct = c.querySelector('.hover-card-content'); if (!t || !ct) return; const { top, bottom } = t.getBoundingClientRect(), h = window.innerHeight; ct.classList.remove('top', 'bottom'); const { visibility: v, opacity: o } = getComputedStyle(ct); Object.assign(ct.style, { visibility: 'hidden', opacity: '1' }); const ch = ct.offsetHeight; Object.assign(ct.style, { visibility: v, opacity: o }); ct.classList.add(top > ch + 10 ? 'top' : h - bottom > ch + 10 ? 'bottom' : 'top') },
       loadStorageMode = async () => { const modeConfig = { MYSQL: { classes: ['bg-blue-50', 'text-blue-700', 'border-blue-200'], tooltip: '数据库连接模式 - 数据持久化存储，修改配置时可能稍慢但更安全' }, REDIS: { classes: ['bg-purple-50', 'text-purple-700', 'border-purple-200'], tooltip: 'Redis缓存模式 - 高速内存存储，数据持久化且读写性能极佳' }, FILE: { classes: ['bg-green-50', 'text-green-700', 'border-green-200'], tooltip: '文件存储模式 - 本地文件存储，读写速度快' } }; const applyMode = (mode) => { $('storageModeText').textContent = mode; const config = modeConfig[mode] || modeConfig.FILE; $('storageMode').classList.add(...config.classes); $('storageModeTooltip').textContent = config.tooltip; updateHoverCardPosition($('storageMode').closest('.hover-card')) }; try { const r = await apiRequest('/api/storage/mode'); if (!r) return; const d = await r.json(); d.success && applyMode(d.data.mode) } catch (e) { console.error('加载存储模式失败:', e); applyMode('FILE') } };
     window.addEventListener('DOMContentLoaded', () => { checkAuth(); loadStorageMode(); refreshTokens(); setInterval(() => { loadStats(); updateRemaining() }, 30000); window.addEventListener('resize', () => { const hoverCard = $('storageMode').closest('.hover-card'); hoverCard && updateHoverCardPosition(hoverCard) }); const hoverCard = $('storageMode').closest('.hover-card'), trigger = hoverCard?.querySelector('.hover-card-trigger'), content = hoverCard?.querySelector('.hover-card-content'); if (trigger && content) { trigger.addEventListener('mouseenter', () => { content.style.opacity = '1'; content.style.visibility = 'visible' }); trigger.addEventListener('mouseleave', () => { content.style.opacity = '0'; content.style.visibility = 'hidden' }) }; $('cfgProxyUrl').addEventListener('input', updateCacheProxyReadonly); $('cfgDynamicStatsig').addEventListener('change', updateStatsigIdState) });
+
+    // ========== Chat 测试功能 ==========
+    let chatMessages = [];
+    let chatAbortController = null;
+    let uploadedImages = []; // 存储上传的图片 base64
+
+    // 模型切换处理
+    const onModelChange = () => {
+      const model = $('chatModel').value;
+      const tips = $('modelTips');
+      if (model === 'grok-imagine-0.9') {
+        tips.classList.remove('hidden');
+      } else {
+        tips.classList.add('hidden');
+      }
+    };
+
+    // 图片处理函数
+    const handleImageSelect = (event) => {
+      const files = event.target.files;
+      if (files.length > 0) {
+        processImages(Array.from(files));
+      }
+    };
+
+    const handleImageDrop = (event) => {
+      event.preventDefault();
+      event.target.classList.remove('border-primary', 'bg-muted');
+      const files = event.dataTransfer.files;
+      if (files.length > 0) {
+        processImages(Array.from(files));
+      }
+    };
+
+    const processImages = async (files) => {
+      const model = $('chatModel').value;
+      const maxImages = model === 'grok-imagine-0.9' ? 1 : 10;
+
+      for (const file of files) {
+        if (!file.type.startsWith('image/')) {
+          showToast('请上传图片文件', 'error');
+          continue;
+        }
+        if (uploadedImages.length >= maxImages) {
+          showToast(`最多上传 ${maxImages} 张图片`, 'error');
+          break;
+        }
+
+        const base64 = await fileToBase64(file);
+        uploadedImages.push({
+          name: file.name,
+          base64: base64,
+          type: file.type
+        });
+      }
+      renderImagePreviews();
+    };
+
+    const fileToBase64 = (file) => {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    };
+
+    const renderImagePreviews = () => {
+      const container = $('imagePreviewContainer');
+      const list = $('imagePreviewList');
+      const count = $('imageCount');
+
+      if (uploadedImages.length === 0) {
+        container.classList.add('hidden');
+        return;
+      }
+
+      container.classList.remove('hidden');
+      count.textContent = uploadedImages.length;
+
+      list.innerHTML = uploadedImages.map((img, idx) => `
+        <div class="relative group">
+          <img src="${img.base64}" class="w-full h-16 object-cover rounded border border-border">
+          <button onclick="removeImage(${idx})"
+            class="absolute -top-1 -right-1 bg-red-500 text-white rounded-full w-4 h-4 text-xs flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
+            ×
+          </button>
+        </div>
+      `).join('');
+    };
+
+    const removeImage = (idx) => {
+      uploadedImages.splice(idx, 1);
+      renderImagePreviews();
+    };
+
+    const clearImages = () => {
+      uploadedImages = [];
+      $('imageFileInput').value = '';
+      renderImagePreviews();
+    };
+
+    const addChatMessage = (role, content, images = null) => {
+      chatMessages.push({ role, content, images });
+      renderChatMessages();
+    };
+
+    const renderChatMessages = () => {
+      const container = $('chatMessages');
+      if (chatMessages.length === 0) {
+        container.innerHTML = '<div class="text-center text-muted-foreground text-sm py-8">发送消息开始测试 API</div>';
+        return;
+      }
+      container.innerHTML = chatMessages.map((msg, idx) => `
+        <div class="flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}">
+          <div class="max-w-[80%] rounded-lg px-4 py-2 ${msg.role === 'user' ? 'bg-primary text-primary-foreground' : 'bg-muted'}">
+            <div class="text-xs opacity-70 mb-1">${msg.role === 'user' ? '你' : 'Grok'}</div>
+            ${msg.images ? `<div class="flex gap-1 mb-2">${msg.images.map(img => `<img src="${img}" class="h-16 rounded">`).join('')}</div>` : ''}
+            <div class="text-sm whitespace-pre-wrap break-words">${renderContent(msg.content)}</div>
+          </div>
+        </div>
+      `).join('');
+      container.scrollTop = container.scrollHeight;
+    };
+
+    const renderContent = (content) => {
+      let html = escapeHtml(content);
+
+      // 提取所有图片
+      const imgRegex = /!\[([^\]]*)\]\(([^)]+)\)/g;
+      const images = [];
+      let match;
+      while ((match = imgRegex.exec(content)) !== null) {
+        images.push({ alt: match[1], url: match[2] });
+      }
+
+      // 移除原始的 markdown 图片语法
+      html = html.replace(/!\[([^\]]*)\]\(([^)]+)\)/g, '');
+
+      // 如果有图片，添加并排显示的图片容器
+      if (images.length > 0) {
+        const imgHtml = images.map(img =>
+          `<img src="${img.url}" alt="${img.alt}" class="max-w-[48%] min-w-[200px] rounded cursor-pointer hover:opacity-90 transition-opacity" onclick="window.open('${img.url}', '_blank')">`
+        ).join('');
+        html += `<div class="flex flex-wrap gap-2 my-2">${imgHtml}</div>`;
+      }
+
+      // 处理视频标签
+      html = html.replace(/&lt;video\s+src=&quot;([^&]+)&quot;[^&]*&gt;&lt;\/video&gt;/g,
+        '<video src="$1" controls class="max-w-full rounded my-2"></video>');
+      return html;
+    };
+
+    const escapeHtml = (text) => {
+      const div = document.createElement('div');
+      div.textContent = text;
+      return div.innerHTML;
+    };
+
+    const updateChatStatus = (status, duration = '-', tokens = '-') => {
+      $('chatStatus').textContent = status;
+      $('chatDuration').textContent = duration;
+      $('chatTokens').textContent = tokens;
+    };
+
+    const clearChatMessages = () => {
+      chatMessages = [];
+      clearImages();
+      renderChatMessages();
+      updateChatStatus('就绪');
+    };
+
+    const sendChatMessage = async () => {
+      const input = $('chatInput');
+      const message = input.value.trim();
+      if (!message && uploadedImages.length === 0) return;
+
+      const model = $('chatModel').value;
+      const stream = $('chatStream').value === 'true';
+      const apiKey = $('chatApiKey').value.trim();
+
+      // 构建消息内容
+      let userContent;
+      const hasImages = uploadedImages.length > 0;
+
+      if (hasImages) {
+        // 多模态消息格式
+        userContent = [];
+        if (message) {
+          userContent.push({ type: 'text', text: message });
+        }
+        for (const img of uploadedImages) {
+          userContent.push({
+            type: 'image_url',
+            image_url: { url: img.base64 }
+          });
+        }
+      } else {
+        userContent = message;
+      }
+
+      // 添加用户消息到界面
+      addChatMessage('user', message || '(图片)', hasImages ? uploadedImages.map(i => i.base64) : null);
+      input.value = '';
+      const sentImages = [...uploadedImages];
+      clearImages();
+
+      // 禁用发送按钮
+      const sendBtn = $('chatSendBtn');
+      sendBtn.disabled = true;
+      sendBtn.textContent = '发送中...';
+
+      const startTime = Date.now();
+      updateChatStatus('请求中...', '-', '-');
+
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+
+        // 构建请求消息
+        const requestMessages = chatMessages.slice(0, -1).map(m => {
+          if (m.images && m.images.length > 0) {
+            const content = [];
+            if (m.content && m.content !== '(图片)') {
+              content.push({ type: 'text', text: m.content });
+            }
+            m.images.forEach(img => {
+              content.push({ type: 'image_url', image_url: { url: img } });
+            });
+            return { role: m.role, content };
+          }
+          return { role: m.role, content: m.content };
+        });
+
+        // 添加当前消息
+        requestMessages.push({ role: 'user', content: userContent });
+
+        const body = {
+          model: model,
+          messages: requestMessages,
+          stream: stream
+        };
+
+        chatAbortController = new AbortController();
+
+        const response = await fetch('/v1/chat/completions', {
+          method: 'POST',
+          headers: headers,
+          body: JSON.stringify(body),
+          signal: chatAbortController.signal
+        });
+
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error?.message || `HTTP ${response.status}`);
+        }
+
+        if (stream) {
+          // 流式处理
+          const reader = response.body.getReader();
+          const decoder = new TextDecoder();
+          let assistantMessage = '';
+          let totalTokens = 0;
+          let buffer = ''; // 累积缓冲区，处理大数据分块问题
+
+          // 先添加空的助手消息
+          chatMessages.push({ role: 'assistant', content: '' });
+          const msgIndex = chatMessages.length - 1;
+
+          updateChatStatus('接收中...');
+
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+
+            // 累积数据到缓冲区
+            buffer += decoder.decode(value, { stream: true });
+
+            // 按 SSE 消息分隔符 \n\n 分割
+            const messages = buffer.split('\n\n');
+            // 最后一个可能不完整，保留在缓冲区
+            buffer = messages.pop() || '';
+
+            for (const msg of messages) {
+              const lines = msg.split('\n');
+              for (const line of lines) {
+                if (line.startsWith('data: ')) {
+                  const data = line.slice(6);
+                  if (data === '[DONE]') continue;
+
+                  try {
+                    const json = JSON.parse(data);
+                    const content = json.choices?.[0]?.delta?.content || '';
+                    if (content) {
+                      assistantMessage += content;
+                      chatMessages[msgIndex].content = assistantMessage;
+                      renderChatMessages();
+                    }
+                    if (json.usage) {
+                      totalTokens = json.usage.total_tokens || 0;
+                    }
+                  } catch (e) {
+                    console.warn('SSE JSON parse error:', e.message);
+                  }
+                }
+              }
+            }
+          }
+
+          // 处理缓冲区中剩余的数据
+          if (buffer.trim()) {
+            const lines = buffer.split('\n');
+            for (const line of lines) {
+              if (line.startsWith('data: ')) {
+                const data = line.slice(6);
+                if (data === '[DONE]') continue;
+                try {
+                  const json = JSON.parse(data);
+                  const content = json.choices?.[0]?.delta?.content || '';
+                  if (content) {
+                    assistantMessage += content;
+                    chatMessages[msgIndex].content = assistantMessage;
+                    renderChatMessages();
+                  }
+                  if (json.usage) {
+                    totalTokens = json.usage.total_tokens || 0;
+                  }
+                } catch (e) { /* 最后的不完整数据可忽略 */ }
+              }
+            }
+          }
+
+          const duration = ((Date.now() - startTime) / 1000).toFixed(2) + 's';
+          updateChatStatus('完成', duration, totalTokens || '-');
+
+        } else {
+          // 非流式处理
+          const data = await response.json();
+          const content = data.choices?.[0]?.message?.content || '(空响应)';
+          addChatMessage('assistant', content);
+
+          const duration = ((Date.now() - startTime) / 1000).toFixed(2) + 's';
+          const tokens = data.usage?.total_tokens || '-';
+          updateChatStatus('完成', duration, tokens);
+        }
+
+      } catch (e) {
+        if (e.name === 'AbortError') {
+          updateChatStatus('已取消');
+        } else {
+          addChatMessage('assistant', `❌ 错误: ${e.message}`);
+          updateChatStatus('错误');
+          showToast('请求失败: ' + e.message, 'error');
+        }
+      } finally {
+        sendBtn.disabled = false;
+        sendBtn.textContent = '发送';
+        chatAbortController = null;
+      }
+    };
   </script>
 </body>
 

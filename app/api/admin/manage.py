@@ -1,5 +1,6 @@
 """管理接口 - Token管理和系统配置"""
 
+import json
 import secrets
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timedelta
@@ -18,15 +19,51 @@ router = APIRouter(tags=["管理"])
 
 # 常量
 STATIC_DIR = Path(__file__).parents[2] / "template"
-TEMP_DIR = Path(__file__).parents[3] / "data" / "temp"
+DATA_DIR = Path(__file__).parents[3] / "data"
+TEMP_DIR = DATA_DIR / "temp"
 IMAGE_CACHE_DIR = TEMP_DIR / "image"
 VIDEO_CACHE_DIR = TEMP_DIR / "video"
+SESSION_FILE = DATA_DIR / "sessions.json"
 SESSION_EXPIRE_HOURS = 24
 BYTES_PER_KB = 1024
 BYTES_PER_MB = 1024 * 1024
 
-# 会话存储
-_sessions: Dict[str, datetime] = {}
+
+# === Session 持久化管理 ===
+
+def _load_sessions() -> Dict[str, datetime]:
+    """从文件加载 sessions"""
+    if not SESSION_FILE.exists():
+        return {}
+    try:
+        with open(SESSION_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        # 转换字符串为 datetime，并过滤过期的 session
+        sessions = {}
+        now = datetime.now()
+        for token, expire_str in data.items():
+            expire_time = datetime.fromisoformat(expire_str)
+            if expire_time > now:
+                sessions[token] = expire_time
+        return sessions
+    except Exception as e:
+        logger.warning(f"[Admin] 加载 sessions 失败: {e}")
+        return {}
+
+
+def _save_sessions(sessions: Dict[str, datetime]) -> None:
+    """保存 sessions 到文件"""
+    try:
+        # 转换 datetime 为字符串
+        data = {token: expire.isoformat() for token, expire in sessions.items()}
+        with open(SESSION_FILE, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        logger.error(f"[Admin] 保存 sessions 失败: {e}")
+
+
+# 会话存储 - 启动时从文件加载
+_sessions: Dict[str, datetime] = _load_sessions()
 
 
 # === 请求/响应模型 ===
@@ -150,6 +187,7 @@ def verify_admin_session(authorization: Optional[str] = Header(None)) -> bool:
     
     if datetime.now() > _sessions[token]:
         del _sessions[token]
+        _save_sessions(_sessions)  # 持久化保存
         raise HTTPException(status_code=401, detail={"error": "会话已过期", "code": "SESSION_EXPIRED"})
     
     return True
@@ -230,6 +268,7 @@ async def admin_login(request: LoginRequest) -> LoginResponse:
 
         session_token = secrets.token_urlsafe(32)
         _sessions[session_token] = datetime.now() + timedelta(hours=SESSION_EXPIRE_HOURS)
+        _save_sessions(_sessions)  # 持久化保存
 
         logger.debug(f"[Admin] 登录成功: {request.username}")
         return LoginResponse(success=True, token=session_token, message="登录成功")
@@ -247,6 +286,7 @@ async def admin_logout(_: bool = Depends(verify_admin_session), authorization: O
             token = authorization[7:]
             if token in _sessions:
                 del _sessions[token]
+                _save_sessions(_sessions)  # 持久化保存
                 logger.debug("[Admin] 登出成功")
                 return {"success": True, "message": "登出成功"}
 

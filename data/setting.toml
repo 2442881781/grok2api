@@ -1,7 +1,7 @@
 [grok]
-api_key = ""
-proxy_url = ""
-cache_proxy_url = ""
+api_key = "sk-123456"
+proxy_url = "http://127.0.0.1:10808"
+cache_proxy_url = "http://127.0.0.1:10808"
 cf_clearance = ""
 x_statsig_id = "ZTpUeXBlRXJyb3I6IENhbm5vdCByZWFkIHByb3BlcnRpZXMgb2YgdW5kZWZpbmVkIChyZWFkaW5nICdjaGlsZE5vZGVzJyk="
 filtered_tags = "xaiartifact,xai:tool_usage_card,grok:render"

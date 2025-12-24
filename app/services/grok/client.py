@@ -45,11 +45,14 @@ class GrokClient:
         model = request["model"]
         content, images = GrokClient._extract_content(request["messages"])
         stream = request.get("stream", False)
-        
+
         # 获取模型信息
         info = Models.get_model_info(model)
         grok_model, mode = Models.to_grok(model)
         is_video = info.get("is_video_model", False)
+
+        # 打印请求模型日志
+        logger.info(f"[Client] 请求模型: {model} -> Grok内部模型: {grok_model}, 模式: {mode}, 流式: {stream}")
         
         # 视频模型限制
         if is_video and len(images) > 1:

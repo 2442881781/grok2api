@@ -97,6 +97,32 @@ _MODEL_CONFIG: Dict[str, Dict[str, Any]] = {
         "supported_max_output_tokens": 131072,
         "default_top_p": 0.95
     },
+    "grok-4-1-fast-reasoning": {
+        "grok_model": ("grok-4-1-fast-reasoning", "MODEL_MODE_AUTO"),
+        "rate_limit_model": "grok-4-1-fast-reasoning",
+        "cost": {"type": "low_cost", "multiplier": 1, "description": "计1次调用"},
+        "requires_super": False,
+        "display_name": "Grok 4.1 Fast Reasoning",
+        "description": "Fast Grok 4.1 model with reasoning capabilities",
+        "raw_model_path": "xai/grok-4-1-fast-reasoning",
+        "default_temperature": 1.0,
+        "default_max_output_tokens": 16384,
+        "supported_max_output_tokens": 131072,
+        "default_top_p": 0.95
+    },
+    "grok-4-1-fast-non-reasoning": {
+        "grok_model": ("grok-4-1-fast-non-reasoning", "MODEL_MODE_AUTO"),
+        "rate_limit_model": "grok-4-1-fast-non-reasoning",
+        "cost": {"type": "low_cost", "multiplier": 1, "description": "计1次调用"},
+        "requires_super": False,
+        "display_name": "Grok 4.1 Fast Non-Reasoning",
+        "description": "Fast Grok 4.1 model without reasoning, optimized for speed",
+        "raw_model_path": "xai/grok-4-1-fast-non-reasoning",
+        "default_temperature": 1.0,
+        "default_max_output_tokens": 8192,
+        "supported_max_output_tokens": 131072,
+        "default_top_p": 0.95
+    },
     "grok-imagine-0.9": {
         "grok_model": ("grok-3", "MODEL_MODE_FAST"),
         "rate_limit_model": "grok-3",
@@ -125,6 +151,8 @@ class Models(Enum):
     GROK_3_FAST = "grok-3-fast"
     GROK_4_1 = "grok-4.1"
     GROK_4_1_THINKING = "grok-4.1-thinking"
+    GROK_4_1_FAST_REASONING = "grok-4-1-fast-reasoning"
+    GROK_4_1_FAST_NON_REASONING = "grok-4-1-fast-non-reasoning"
     GROK_4_FAST = "grok-4-fast"
     GROK_4_FAST_EXPERT = "grok-4-fast-expert"
     GROK_4_EXPERT = "grok-4-expert"
