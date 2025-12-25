@@ -1,33 +1,34 @@
 <script setup lang="ts">
 /**
  * SettingsView - 配置管理页面
- * Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6
+ * Requirements: 4.1, 4.2, 4.3, 4.4, 4.5, 4.6, 9.1, 9.6, 9.7
  */
-import { ref, onMounted, computed, defineProps, withDefaults } from 'vue'
-
-// Props
-interface Props {
-  embedded?: boolean
-}
-
-withDefaults(defineProps<Props>(), {
-  embedded: false
-})
+import { ref, onMounted, computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '@/stores/settings'
 import { toast } from '@/composables/useToast'
 import { useConfirm } from '@/composables/useConfirm'
+import AppHeader from '@/components/layout/AppHeader.vue'
 import UiCard from '@/components/ui/Card.vue'
 import UiButton from '@/components/ui/Button.vue'
 import UiInput from '@/components/ui/Input.vue'
 import UiSelect from '@/components/ui/Select.vue'
-import type { GlobalConfig, GrokConfig } from '@/types'
-import { Save, RefreshCw, Trash2, HardDrive, Image, Video } from 'lucide-vue-next'
+import ProviderSettingsCard from '@/components/settings/ProviderSettingsCard.vue'
+import type { GlobalConfig, GrokConfig, ProviderConfigDetail } from '@/types'
+import { Save, RefreshCw, Trash2, HardDrive, Image, Video, Cpu } from 'lucide-vue-next'
 
 const settingsStore = useSettingsStore()
 const { confirm } = useConfirm()
 
-const { global: globalConfig, grok: grokConfig, cache, loading } = storeToRefs(settingsStore)
+const { 
+  global: globalConfig, 
+  grok: grokConfig, 
+  cache, 
+  loading,
+  providers,
+  providerConfigs,
+  providersLoading
+} = storeToRefs(settingsStore)
 
 // Local form state
 const globalForm = ref<Partial<GlobalConfig>>({})
@@ -42,6 +43,14 @@ const clearingVideos = ref(false)
 
 // 可重试状态码字符串（用于输入框）
 const retryStatusCodesStr = ref('401,429')
+
+// Provider saving states
+const savingProviders = ref<Record<string, boolean>>({})
+
+// Computed: Provider configs as array for rendering
+const providerConfigsList = computed((): ProviderConfigDetail[] => {
+  return Object.values(providerConfigs.value)
+})
 
 // Select options
 const logLevelOptions = [
@@ -106,13 +115,24 @@ onMounted(async () => {
   try {
     await Promise.all([
       settingsStore.fetchSettings(),
-      settingsStore.fetchCacheSize()
+      settingsStore.fetchCacheSize(),
+      loadProviders()
     ])
     initForms()
   } catch {
     toast.error('加载配置失败')
   }
 })
+
+// Load providers and their configs
+async function loadProviders() {
+  try {
+    await settingsStore.fetchProviders()
+    await settingsStore.fetchProviderConfigs()
+  } catch (error) {
+    console.error('Failed to load providers:', error)
+  }
+}
 
 // Save global settings
 async function handleSaveGlobal() {
@@ -245,10 +265,37 @@ async function handleRefreshCacheSize() {
     toast.error('刷新缓存信息失败')
   }
 }
+
+// Save provider config
+async function handleSaveProvider(name: string, config: Record<string, unknown>) {
+  savingProviders.value[name] = true
+  try {
+    await settingsStore.saveProviderConfig(name, config)
+    toast.success(`${name} 配置已保存`)
+  } catch {
+    toast.error(`保存 ${name} 配置失败`)
+  } finally {
+    savingProviders.value[name] = false
+  }
+}
+
+// Toggle provider enabled state
+async function handleToggleProvider(name: string, enabled: boolean) {
+  try {
+    await settingsStore.toggleProvider(name, enabled)
+    toast.success(`${name} 已${enabled ? '启用' : '禁用'}`)
+  } catch {
+    toast.error(`切换 ${name} 状态失败`)
+  }
+}
 </script>
 
 <template>
-  <div class="space-y-8">
+  <div class="min-h-screen bg-background">
+    <AppHeader />
+    
+    <main class="mx-auto max-w-7xl px-6 py-6">
+      <div class="space-y-8">
     <!-- Loading State -->
     <div v-if="loading && !globalConfig" class="flex items-center justify-center py-12">
       <RefreshCw class="h-8 w-8 animate-spin text-muted-foreground" />
@@ -441,6 +488,46 @@ async function handleRefreshCacheSize() {
         </div>
       </div>
 
+      <!-- Provider Settings Section -->
+      <div v-if="providerConfigsList.length > 0">
+        <div class="flex items-center justify-between mb-6">
+          <div class="flex items-center gap-2">
+            <Cpu class="h-5 w-5 text-muted-foreground" />
+            <h2 class="text-xl font-bold">AI Provider 配置</h2>
+          </div>
+          <div class="flex items-center gap-2">
+            <span class="text-sm text-muted-foreground">
+              {{ providers.filter(p => p.enabled).length }} / {{ providers.length }} 已启用
+            </span>
+            <UiButton 
+              variant="outline" 
+              size="sm" 
+              :loading="providersLoading" 
+              @click="loadProviders"
+            >
+              <RefreshCw class="h-4 w-4" />
+            </UiButton>
+          </div>
+        </div>
+        
+        <div class="space-y-4">
+          <ProviderSettingsCard
+            v-for="providerConfig in providerConfigsList"
+            :key="providerConfig.name"
+            :provider="providerConfig"
+            :saving="savingProviders[providerConfig.name] || false"
+            @save="handleSaveProvider"
+            @toggle="handleToggleProvider"
+          />
+        </div>
+      </div>
+
+      <!-- Provider Loading State -->
+      <div v-else-if="providersLoading" class="flex items-center justify-center py-8">
+        <RefreshCw class="h-6 w-6 animate-spin text-muted-foreground" />
+        <span class="ml-2 text-muted-foreground">加载 Provider 配置...</span>
+      </div>
+
       <!-- 配置提示 -->
       <div class="mt-8 rounded border border-blue-300 bg-blue-50 px-4 py-3">
         <div class="text-xs text-gray-800 leading-relaxed">
@@ -455,5 +542,7 @@ async function handleRefreshCacheSize() {
         </div>
       </div>
     </template>
+      </div>
+    </main>
   </div>
 </template>

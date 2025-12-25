@@ -25,6 +25,7 @@ describe('TokenTable', () => {
     {
       token: 'test-token-1',
       token_type: 'sso',
+      provider: 'grok',
       created_time: 1700000000,
       remaining_queries: 100,
       heavy_remaining_queries: 50,
@@ -35,6 +36,7 @@ describe('TokenTable', () => {
     {
       token: 'test-token-2',
       token_type: 'ssoSuper',
+      provider: 'grok',
       created_time: 1700000001,
       remaining_queries: 200,
       heavy_remaining_queries: 100,
@@ -45,6 +47,7 @@ describe('TokenTable', () => {
     {
       token: 'test-token-3',
       token_type: 'sso',
+      provider: 'grok',
       created_time: null,
       remaining_queries: 0,
       heavy_remaining_queries: 0,
@@ -166,7 +169,7 @@ describe('TokenTable', () => {
   describe('Actions', () => {
     it('should emit test-token when test button clicked', async () => {
       const wrapper = mountTokenTable()
-      const testButtons = wrapper.findAll('button[title="测试 Token"]')
+      const testButtons = wrapper.findAll('button[title="测试Token"]')
       
       await testButtons[0]!.trigger('click')
       

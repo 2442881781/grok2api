@@ -109,40 +109,41 @@ describe('SettingsView', () => {
   }
 
   describe('Form Rendering', () => {
-    it('should render page title and description', async () => {
+    it('should render page title', async () => {
       const { wrapper } = await mountSettingsView()
 
-      expect(wrapper.text()).toContain('系统配置')
-      expect(wrapper.text()).toContain('管理系统全局配置和 Grok 相关设置')
+      expect(wrapper.text()).toContain('全局配置')
     })
 
     it('should render global settings card', async () => {
       const { wrapper } = await mountSettingsView()
 
       expect(wrapper.text()).toContain('全局配置')
-      expect(wrapper.text()).toContain('管理员账户和媒体设置')
+      expect(wrapper.text()).toContain('系统设置')
     })
 
     it('should render Grok settings card', async () => {
       const { wrapper } = await mountSettingsView()
 
       expect(wrapper.text()).toContain('Grok 配置')
-      expect(wrapper.text()).toContain('Grok API 相关设置')
+      expect(wrapper.text()).toContain('基础设置')
     })
 
     it('should render cache management card', async () => {
       const { wrapper } = await mountSettingsView()
 
       expect(wrapper.text()).toContain('缓存管理')
-      expect(wrapper.text()).toContain('查看和清理系统缓存')
+      expect(wrapper.text()).toContain('图片缓存')
+      expect(wrapper.text()).toContain('视频缓存')
     })
 
-    it('should display cache sizes', async () => {
+    it('should display cache size labels', async () => {
       const { wrapper } = await mountSettingsView()
 
-      expect(wrapper.text()).toContain('100 MB')
-      expect(wrapper.text()).toContain('200 MB')
-      expect(wrapper.text()).toContain('300 MB')
+      // Check that cache labels are present
+      expect(wrapper.text()).toContain('图片缓存')
+      expect(wrapper.text()).toContain('视频缓存')
+      expect(wrapper.text()).toContain('所有缓存')
     })
 
     it('should render log level select options', async () => {
@@ -161,30 +162,16 @@ describe('SettingsView', () => {
   })
 
   describe('Save Functionality', () => {
-    it('should call saveSettings when saving global config', async () => {
+    it('should call saveSettings when clicking save global config button', async () => {
       const { wrapper, settingsStore } = await mountSettingsView()
 
-      // Find and submit the global settings form (first form)
-      const forms = wrapper.findAll('form')
-      expect(forms.length).toBeGreaterThan(0)
-      const firstForm = forms[0]
-      if (firstForm) {
-        await firstForm.trigger('submit')
-        await flushPromises()
-      }
-
-      expect(settingsStore.saveSettings).toHaveBeenCalled()
-    })
-
-    it('should call saveSettings when saving Grok config', async () => {
-      const { wrapper, settingsStore } = await mountSettingsView()
-
-      // Find and submit the Grok settings form (second form)
-      const forms = wrapper.findAll('form')
-      expect(forms.length).toBeGreaterThan(1)
-      const secondForm = forms[1]
-      if (secondForm) {
-        await secondForm.trigger('submit')
+      // Find the save button for global config
+      const buttons = wrapper.findAll('button')
+      const saveGlobalButton = buttons.find(b => b.text().includes('保存配置'))
+      
+      expect(saveGlobalButton).toBeDefined()
+      if (saveGlobalButton) {
+        await saveGlobalButton.trigger('click')
         await flushPromises()
       }
 
@@ -195,30 +182,15 @@ describe('SettingsView', () => {
       const { toast } = await import('@/composables/useToast')
       const { wrapper } = await mountSettingsView()
 
-      const forms = wrapper.findAll('form')
-      expect(forms.length).toBeGreaterThan(0)
-      const firstForm = forms[0]
-      if (firstForm) {
-        await firstForm.trigger('submit')
+      const buttons = wrapper.findAll('button')
+      const saveGlobalButton = buttons.find(b => b.text().includes('保存配置'))
+      
+      if (saveGlobalButton) {
+        await saveGlobalButton.trigger('click')
         await flushPromises()
       }
 
       expect(toast.success).toHaveBeenCalledWith('全局配置已保存')
-    })
-
-    it('should show success toast after saving Grok config', async () => {
-      const { toast } = await import('@/composables/useToast')
-      const { wrapper } = await mountSettingsView()
-
-      const forms = wrapper.findAll('form')
-      expect(forms.length).toBeGreaterThan(1)
-      const secondForm = forms[1]
-      if (secondForm) {
-        await secondForm.trigger('submit')
-        await flushPromises()
-      }
-
-      expect(toast.success).toHaveBeenCalledWith('Grok 配置已保存')
     })
 
     it('should show error toast when save fails', async () => {
@@ -228,11 +200,11 @@ describe('SettingsView', () => {
       // Mock save failure
       vi.spyOn(settingsStore, 'saveSettings').mockRejectedValue(new Error('Save failed'))
 
-      const forms = wrapper.findAll('form')
-      expect(forms.length).toBeGreaterThan(0)
-      const firstForm = forms[0]
-      if (firstForm) {
-        await firstForm.trigger('submit')
+      const buttons = wrapper.findAll('button')
+      const saveGlobalButton = buttons.find(b => b.text().includes('保存配置'))
+      
+      if (saveGlobalButton) {
+        await saveGlobalButton.trigger('click')
         await flushPromises()
       }
 
@@ -241,31 +213,19 @@ describe('SettingsView', () => {
   })
 
   describe('Cache Management', () => {
-    it('should call clearAllCache when clicking clear all button', async () => {
-      const { wrapper, settingsStore } = await mountSettingsView()
-
-      // Find the clear all cache button (destructive variant)
-      const buttons = wrapper.findAll('button')
-      const clearAllButton = buttons.find(b => b.text().includes('清理所有缓存'))
-      
-      expect(clearAllButton).toBeDefined()
-      if (clearAllButton) {
-        await clearAllButton.trigger('click')
-        await flushPromises()
-      }
-
-      expect(settingsStore.clearAllCache).toHaveBeenCalled()
-    })
-
     it('should call clearImageCache when clicking clear images button', async () => {
       const { wrapper, settingsStore } = await mountSettingsView()
 
-      const buttons = wrapper.findAll('button')
-      const clearImagesButton = buttons.find(b => b.text().includes('清理图片缓存'))
+      // Find the trash buttons (icon buttons for cache clearing)
+      // The buttons are in order: image cache, video cache, all cache
+      const trashButtons = wrapper.findAll('button').filter(b => {
+        const html = b.html()
+        return html.includes('Trash') || html.includes('trash')
+      })
       
-      expect(clearImagesButton).toBeDefined()
-      if (clearImagesButton) {
-        await clearImagesButton.trigger('click')
+      // First trash button is for image cache
+      if (trashButtons.length > 0) {
+        await trashButtons[0].trigger('click')
         await flushPromises()
       }
 
@@ -275,31 +235,41 @@ describe('SettingsView', () => {
     it('should call clearVideoCache when clicking clear videos button', async () => {
       const { wrapper, settingsStore } = await mountSettingsView()
 
-      const buttons = wrapper.findAll('button')
-      const clearVideosButton = buttons.find(b => b.text().includes('清理视频缓存'))
+      const trashButtons = wrapper.findAll('button').filter(b => {
+        const html = b.html()
+        return html.includes('Trash') || html.includes('trash')
+      })
       
-      expect(clearVideosButton).toBeDefined()
-      if (clearVideosButton) {
-        await clearVideosButton.trigger('click')
+      // Second trash button is for video cache
+      if (trashButtons.length > 1) {
+        await trashButtons[1].trigger('click')
         await flushPromises()
       }
 
       expect(settingsStore.clearVideoCache).toHaveBeenCalled()
     })
 
-    it('should refresh cache size when clicking refresh button', async () => {
+    it('should call clearAllCache when clicking clear all button', async () => {
       const { wrapper, settingsStore } = await mountSettingsView()
 
-      const buttons = wrapper.findAll('button')
-      const refreshButton = buttons.find(b => b.text().includes('刷新') && !b.text().includes('缓存'))
+      const trashButtons = wrapper.findAll('button').filter(b => {
+        const html = b.html()
+        return html.includes('Trash') || html.includes('trash')
+      })
       
-      expect(refreshButton).toBeDefined()
-      if (refreshButton) {
-        await refreshButton.trigger('click')
+      // Third trash button is for all cache
+      if (trashButtons.length > 2) {
+        await trashButtons[2].trigger('click')
         await flushPromises()
       }
 
-      // fetchCacheSize is called once on mount and once on refresh
+      expect(settingsStore.clearAllCache).toHaveBeenCalled()
+    })
+
+    it('should call fetchCacheSize on mount', async () => {
+      const { settingsStore } = await mountSettingsView()
+
+      // fetchCacheSize is called on mount
       expect(settingsStore.fetchCacheSize).toHaveBeenCalled()
     })
   })

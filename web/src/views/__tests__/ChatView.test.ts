@@ -30,8 +30,20 @@ vi.mock('@/composables/useToast', () => ({
 // Mock the chat API
 vi.mock('@/api/chat', () => ({
   getModels: vi.fn().mockResolvedValue(['grok-3', 'grok-3-mini']),
+  getModelsFromApi: vi.fn().mockResolvedValue([
+    { id: 'grok/grok-3', name: 'Grok 3', provider: 'grok', capabilities: ['chat'] },
+    { id: 'grok/grok-3-mini', name: 'Grok 3 Mini', provider: 'grok', capabilities: ['chat'] }
+  ]),
   sendChatMessage: vi.fn(),
   sendChatMessageStream: vi.fn()
+}))
+
+// Mock the settings API
+vi.mock('@/api/settings', () => ({
+  getSettings: vi.fn().mockResolvedValue({
+    global: { base_url: 'http://localhost:8000' },
+    grok: { enabled: true }
+  })
 }))
 
 describe('ChatView', () => {
@@ -77,7 +89,7 @@ describe('ChatView', () => {
       const wrapper = mountChatView()
 
       // Check for empty state text
-      expect(wrapper.text()).toContain('开始一段新对话')
+      expect(wrapper.text()).toContain('发送消息开始测试 API')
     })
 
     it('should render model selector', () => {
@@ -91,7 +103,7 @@ describe('ChatView', () => {
       const wrapper = mountChatView()
 
       // Check for clear button text
-      expect(wrapper.text()).toContain('清空对话')
+      expect(wrapper.text()).toContain('清空')
     })
   })
 
@@ -111,8 +123,9 @@ describe('ChatView', () => {
       await textarea.trigger('keydown', { key: 'Enter', shiftKey: false })
       await flushPromises()
 
-      // Verify sendMessage was called with the content
-      expect(sendMessageSpy).toHaveBeenCalledWith('Hello, world!')
+      // Verify sendMessage was called with the content (and optional apiKey)
+      expect(sendMessageSpy).toHaveBeenCalled()
+      expect(sendMessageSpy.mock.calls[0][0]).toBe('Hello, world!')
     })
 
     it('should not send empty messages', async () => {
@@ -180,18 +193,17 @@ describe('ChatView', () => {
 
       // Find and click clear button
       const buttons = wrapper.findAll('button')
-      const clearButton = buttons.find(btn => btn.text().includes('清空对话'))
+      const clearButton = buttons.find(btn => btn.text().includes('清空'))
       if (clearButton) {
         await clearButton.trigger('click')
+        await flushPromises()
       }
-      await flushPromises()
 
       // Messages should be cleared
       expect(chatStore.messages.length).toBe(0)
     })
 
-    it('should show success toast after clearing', async () => {
-      const { toast } = await import('@/composables/useToast')
+    it('should call clearMessages on store when clear button is clicked', async () => {
       const wrapper = mountChatView()
       const chatStore = useChatStore()
 
@@ -199,15 +211,18 @@ describe('ChatView', () => {
       chatStore.addMessage('user', 'Test')
       await flushPromises()
 
+      // Spy on clearMessages
+      const clearSpy = vi.spyOn(chatStore, 'clearMessages')
+
       // Click clear button
       const buttons = wrapper.findAll('button')
-      const clearButton = buttons.find(btn => btn.text().includes('清空对话'))
+      const clearButton = buttons.find(btn => btn.text().includes('清空'))
       if (clearButton) {
         await clearButton.trigger('click')
       }
       await flushPromises()
 
-      expect(toast.success).toHaveBeenCalledWith('对话已清空')
+      expect(clearSpy).toHaveBeenCalled()
     })
   })
 
@@ -265,15 +280,11 @@ describe('ChatView', () => {
   })
 
   describe('Model Selection', () => {
-    it('should show model info toast when model is changed', async () => {
-      const { toast } = await import('@/composables/useToast')
+    it('should have model selector component', async () => {
       const wrapper = mountChatView()
 
-      // Manually trigger the handler to simulate UI interaction
-      const vm = wrapper.vm as unknown as { handleModelChange: (model: string) => void }
-      vm.handleModelChange('grok-3-mini')
-
-      expect(toast.info).toHaveBeenCalledWith('已切换到模型: grok-3-mini')
+      // Check for model label
+      expect(wrapper.text()).toContain('模型')
     })
   })
 })

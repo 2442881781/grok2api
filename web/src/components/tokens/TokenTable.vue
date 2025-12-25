@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
  * TokenTable - Token 表格组件
- * Requirements: 3.2, 3.5, 3.6 - 表格展示、选择、内联编辑
+ * Requirements: 3.2, 3.5, 3.6, 12.4 - 表格展示、选择、内联编辑、Provider 列
  */
 import { ref, computed } from 'vue'
-import type { Token } from '@/types'
+import type { Token, ProviderName } from '@/types'
 import UiButton from '@/components/ui/Button.vue'
 import UiInput from '@/components/ui/Input.vue'
 import { Check, X, Edit2, Play, Copy, Trash2 } from 'lucide-vue-next'
@@ -31,6 +31,7 @@ const emit = defineEmits<{
   'select-all': [selected: boolean]
   'update-tags': [token: string, tokenType: string, tags: string[]]
   'update-note': [token: string, tokenType: string, note: string]
+  'update-token': [oldToken: string, newToken: string, tokenType: string]
   'test-token': [token: string, tokenType: string]
   'delete-token': [token: string, tokenType: string]
 }>()
@@ -38,6 +39,7 @@ const emit = defineEmits<{
 // 编辑模态框状态
 const showEditModal = ref(false)
 const editingToken = ref<Token | null>(null)
+const editTokenValue = ref('')
 const editTagsValue = ref('')
 const editNoteValue = ref('')
 
@@ -65,6 +67,7 @@ function isSelected(token: string): boolean {
 // 打开编辑模态框
 function openEditModal(token: Token) {
   editingToken.value = token
+  editTokenValue.value = token.token
   editTagsValue.value = token.tags.join(', ')
   editNoteValue.value = token.note
   showEditModal.value = true
@@ -74,6 +77,7 @@ function openEditModal(token: Token) {
 function closeEditModal() {
   showEditModal.value = false
   editingToken.value = null
+  editTokenValue.value = ''
   editTagsValue.value = ''
   editNoteValue.value = ''
 }
@@ -98,6 +102,12 @@ function saveEdit() {
     .split(',')
     .map(t => t.trim())
     .filter(t => t.length > 0)
+  
+  // 检查 token 值是否有变化
+  const newTokenValue = editTokenValue.value.trim()
+  if (newTokenValue && newTokenValue !== editingToken.value.token) {
+    emit('update-token', editingToken.value.token, newTokenValue, editingToken.value.token_type)
+  }
   
   emit('update-tags', editingToken.value.token, editingToken.value.token_type, tags)
   emit('update-note', editingToken.value.token, editingToken.value.token_type, editNoteValue.value)
@@ -157,7 +167,50 @@ function getStatusClass(status: string): string {
 function getTypeClass(tokenType: string): string {
   return tokenType === 'ssoSuper' 
     ? 'bg-purple-50 text-purple-700 border-purple-200' 
+    : tokenType === 'keys'
+    ? 'bg-green-50 text-green-700 border-green-200'
     : 'bg-blue-50 text-blue-700 border-blue-200'
+}
+
+// Provider 样式
+function getProviderClass(provider: ProviderName): string {
+  switch (provider) {
+    case 'grok':
+      return 'bg-orange-50 text-orange-700 border-orange-200'
+    case 'openai':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200'
+    case 'claude':
+      return 'bg-amber-50 text-amber-700 border-amber-200'
+    case 'gemini':
+      return 'bg-blue-50 text-blue-700 border-blue-200'
+    default:
+      return 'bg-muted text-muted-foreground'
+  }
+}
+
+// Provider 显示名称
+function getProviderDisplayName(provider: ProviderName): string {
+  const displayNames: Record<ProviderName, string> = {
+    grok: 'Grok',
+    openai: 'OpenAI',
+    claude: 'Claude',
+    gemini: 'Gemini'
+  }
+  return displayNames[provider] || provider
+}
+
+// 类型显示名称
+function getTypeDisplayName(tokenType: string): string {
+  switch (tokenType) {
+    case 'ssoSuper':
+      return 'SuperSSO'
+    case 'sso':
+      return 'SSO'
+    case 'keys':
+      return 'API Key'
+    default:
+      return tokenType
+  }
 }
 
 // 截断 Token 显示
@@ -183,6 +236,7 @@ function truncateToken(token: string): string {
               />
             </th>
             <th class="h-10 px-3 text-left align-middle text-sm font-medium text-muted-foreground w-72">Token</th>
+            <th class="h-10 px-3 text-left align-middle text-sm font-medium text-muted-foreground w-20">Provider</th>
             <th class="h-10 px-3 text-left align-middle text-sm font-medium text-muted-foreground w-20">类型</th>
             <th class="h-10 px-3 text-left align-middle text-sm font-medium text-muted-foreground w-20">状态</th>
             <th class="h-10 px-3 text-left align-middle text-sm font-medium text-muted-foreground w-20">普通</th>
@@ -196,7 +250,7 @@ function truncateToken(token: string): string {
         <tbody class="divide-y divide-border">
           <!-- Loading state -->
           <tr v-if="loading">
-            <td colspan="10" class="px-4 py-8 text-center text-muted-foreground">
+            <td colspan="11" class="px-4 py-8 text-center text-muted-foreground">
               <div class="flex items-center justify-center gap-2">
                 <div class="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                 <span>加载中...</span>
@@ -205,7 +259,7 @@ function truncateToken(token: string): string {
           </tr>
           <!-- Empty state -->
           <tr v-else-if="tokens.length === 0">
-            <td colspan="10" class="px-4 py-8 text-center text-muted-foreground">
+            <td colspan="11" class="px-4 py-8 text-center text-muted-foreground">
               暂无 Token 数据
             </td>
           </tr>
@@ -240,10 +294,20 @@ function truncateToken(token: string): string {
               <span
                 :class="[
                   'inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-medium border',
+                  getProviderClass(token.provider)
+                ]"
+              >
+                {{ getProviderDisplayName(token.provider) }}
+              </span>
+            </td>
+            <td class="py-2.5 px-3 align-middle w-20">
+              <span
+                :class="[
+                  'inline-flex items-center rounded-full px-1.5 py-0.5 text-xs font-medium border',
                   getTypeClass(token.token_type)
                 ]"
               >
-                {{ token.token_type === 'ssoSuper' ? 'SuperSSO' : 'SSO' }}
+                {{ getTypeDisplayName(token.token_type) }}
               </span>
             </td>
             <td class="py-2.5 px-3 align-middle w-20">
@@ -335,11 +399,13 @@ function truncateToken(token: string): string {
         <div class="p-5 space-y-4">
           <div class="space-y-2">
             <label class="text-sm font-medium text-muted-foreground">Token</label>
-            <input
-              :value="editingToken ? truncateToken(editingToken.token) : ''"
-              readonly
-              class="flex h-9 w-full rounded-md border border-input bg-muted px-3 py-2 text-xs font-mono"
+            <textarea
+              v-model="editTokenValue"
+              rows="3"
+              class="flex w-full rounded-md border border-input bg-background px-3 py-2 text-xs font-mono ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 resize-none"
+              placeholder="输入 Token 值"
             />
+            <p class="text-xs text-muted-foreground">修改 Token 值会保留原有的标签和备注</p>
           </div>
           <div class="space-y-2">
             <label class="text-sm font-medium text-muted-foreground">标签 <span class="text-muted-foreground">(用逗号分隔)</span></label>

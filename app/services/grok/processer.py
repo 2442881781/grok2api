@@ -4,7 +4,7 @@ import orjson
 import uuid
 import time
 import asyncio
-from typing import AsyncGenerator, Tuple
+from typing import AsyncGenerator, Tuple, Optional
 
 from app.core.config import setting
 from app.core.exception import GrokApiException
@@ -18,6 +18,7 @@ from app.models.openai_schema import (
     OpenAIChatCompletionChunkMessage
 )
 from app.services.grok.cache import image_cache_service, video_cache_service
+from app.services.usage import get_usage_service
 
 
 class StreamTimeoutManager:
@@ -60,6 +61,33 @@ class GrokResponseProcessor:
     """Grok响应处理器"""
 
     @staticmethod
+    async def _record_usage(
+        model: str,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0,
+        request_id: Optional[str] = None
+    ) -> None:
+        """记录用量数据
+        
+        Args:
+            model: 模型名称
+            prompt_tokens: 输入 token 数
+            completion_tokens: 输出 token 数
+            request_id: 请求 ID
+        """
+        try:
+            usage_service = await get_usage_service()
+            await usage_service.record_usage(
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                request_id=request_id,
+            )
+        except Exception as e:
+            # 记录失败不影响响应 (Requirements 1.5)
+            logger.warning(f"[Processor] 记录用量失败: {e}")
+
+    @staticmethod
     async def process_normal(response, auth_token: str, model: str = None) -> OpenAIChatCompletionResponse:
         """处理非流式响应"""
         response_closed = False
@@ -85,6 +113,16 @@ class GrokResponseProcessor:
                     if video_url := video_resp.get("videoUrl"):
                         content = await GrokResponseProcessor._build_video_content(video_url, auth_token)
                         result = GrokResponseProcessor._build_response(content, model or "grok-imagine-0.9")
+                        
+                        # 记录视频生成用量
+                        request_id = f"grok-video-{uuid.uuid4()}"
+                        await GrokResponseProcessor._record_usage(
+                            model=model or "grok-imagine-0.9",
+                            prompt_tokens=0,
+                            completion_tokens=100,  # 视频生成固定估算值
+                            request_id=request_id,
+                        )
+                        
                         response_closed = True
                         response.close()
                         return result
@@ -106,6 +144,19 @@ class GrokResponseProcessor:
                     content = await GrokResponseProcessor._append_images(content, images, auth_token)
 
                 result = GrokResponseProcessor._build_response(content, model_name)
+                
+                # 记录用量 - Grok API 不返回 token 数，使用估算值
+                # 估算: 1 token ≈ 4 字符 (英文) 或 1.5 字符 (中文混合)
+                # 这里使用保守估算
+                estimated_completion_tokens = len(content) // 3 if content else 0
+                request_id = f"grok-{uuid.uuid4()}"
+                await GrokResponseProcessor._record_usage(
+                    model=model_name or model or "grok",
+                    prompt_tokens=0,  # Grok 不返回 prompt tokens
+                    completion_tokens=estimated_completion_tokens,
+                    request_id=request_id,
+                )
+                
                 response_closed = True
                 response.close()
                 return result
@@ -127,7 +178,11 @@ class GrokResponseProcessor:
 
     @staticmethod
     async def process_stream(response, auth_token: str) -> AsyncGenerator[str, None]:
-        """处理流式响应"""
+        """处理流式响应
+        
+        注意: 使用 asyncio.sleep(0) 在每次 yield 后让出控制权，
+        确保数据能够及时发送到客户端，实现真正的流式输出。
+        """
         # 状态变量
         is_image = False
         is_thinking = False
@@ -138,6 +193,10 @@ class GrokResponseProcessor:
         last_video_progress = -1
         response_closed = False
         show_thinking = setting.grok_config.get("show_thinking", True)
+        
+        # 用量统计变量
+        total_content_length = 0
+        request_id = f"grok-stream-{uuid.uuid4()}"
 
         # 超时管理
         timeout_mgr = StreamTimeoutManager(
@@ -165,11 +224,15 @@ class GrokResponseProcessor:
 
         try:
             for chunk in response.iter_lines():
+                # 让出控制权，确保之前的数据能发送到客户端
+                await asyncio.sleep(0)
+                
                 # 超时检查
                 is_timeout, timeout_msg = timeout_mgr.check_timeout()
                 if is_timeout:
                     logger.warning(f"[Processor] {timeout_msg}")
                     yield make_chunk("", "stop")
+                    await asyncio.sleep(0)
                     yield "data: [DONE]\n\n"
                     return
 
@@ -218,12 +281,14 @@ class GrokResponseProcessor:
                                 else:
                                     content = f"视频已生成{progress}%</think>\n"
                                 yield make_chunk(content)
+                                await asyncio.sleep(0)
                         
                         # 视频URL
                         if v_url:
                             logger.debug("[Processor] 视频生成完成")
                             video_content = await GrokResponseProcessor._build_video_content(v_url, auth_token)
                             yield make_chunk(video_content)
+                            await asyncio.sleep(0)
                         
                         continue
 
@@ -260,9 +325,11 @@ class GrokResponseProcessor:
                                             logger.info(f"[Processor] 发送base64图片，长度: {len(base64_str)}, 前缀: {base64_str[:50]}")
                                             # 直接发送完整的 base64 图片
                                             yield make_chunk(f"![Generated Image]({base64_str})\n")
+                                            await asyncio.sleep(0)
                                             logger.info(f"[Processor] 图片已发送")
                                         else:
                                             yield make_chunk(f"![Generated Image](https://assets.grok.com/{img})\n")
+                                            await asyncio.sleep(0)
                                     else:
                                         # URL模式
                                         await image_cache_service.download_image(f"/{img}", auth_token)
@@ -275,9 +342,21 @@ class GrokResponseProcessor:
                                     content += f"![Generated Image](https://assets.grok.com/{img})\n"
 
                             yield make_chunk(content.strip(), "stop")
+                            total_content_length += len(content) if content else 0
+                            await asyncio.sleep(0)
+                            
+                            # 记录图片生成用量
+                            await GrokResponseProcessor._record_usage(
+                                model=model or "grok-imagine-0.9",
+                                prompt_tokens=0,
+                                completion_tokens=100,  # 图片生成固定估算值
+                                request_id=request_id,
+                            )
                             return
                         elif token:
                             yield make_chunk(token)
+                            total_content_length += len(token) if token else 0
+                            await asyncio.sleep(0)
 
                     # 对话处理
                     else:
@@ -335,6 +414,8 @@ class GrokResponseProcessor:
 
                             if not should_skip:
                                 yield make_chunk(content)
+                                total_content_length += len(content) if content else 0
+                                await asyncio.sleep(0)
                             
                             is_thinking = current_is_thinking
 
@@ -346,12 +427,23 @@ class GrokResponseProcessor:
                     continue
 
             yield make_chunk("", "stop")
+            await asyncio.sleep(0)
             yield "data: [DONE]\n\n"
             logger.info(f"[Processor] 流式完成，耗时: {timeout_mgr.duration():.2f}秒")
+            
+            # 记录流式响应用量
+            estimated_completion_tokens = total_content_length // 3 if total_content_length > 0 else 0
+            await GrokResponseProcessor._record_usage(
+                model=model or "grok",
+                prompt_tokens=0,
+                completion_tokens=estimated_completion_tokens,
+                request_id=request_id,
+            )
 
         except Exception as e:
             logger.error(f"[Processor] 严重错误: {e}")
             yield make_chunk(f"处理错误: {e}", "error")
+            await asyncio.sleep(0)
             yield "data: [DONE]\n\n"
         finally:
             if not response_closed and hasattr(response, 'close'):

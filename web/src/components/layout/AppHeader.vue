@@ -1,19 +1,28 @@
 <script setup lang="ts">
 /**
  * AppHeader - 应用导航栏组件
- * 与原始 HTML 保持一致的样式
+ * 包含顶部菜单导航
  * Requirements: 6.1, 6.2 - 保持与现有设计一致的视觉风格，响应式设计
  */
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
-import { MessageSquare, LogOut, Database } from 'lucide-vue-next'
+import { MessageSquare, LogOut, Database, KeyRound, Settings, MessageCircle, BarChart3 } from 'lucide-vue-next'
 import { ref, computed, onMounted } from 'vue'
 import api from '@/api'
 
 const router = useRouter()
+const route = useRoute()
 const authStore = useAuthStore()
 
 const storageMode = ref('FILE')
+
+// 导航菜单配置
+const navItems = [
+  { path: '/tokens', name: '凭证管理', icon: KeyRound },
+  { path: '/settings', name: '系统配置', icon: Settings },
+  { path: '/chat', name: 'Chat 测试', icon: MessageCircle },
+  { path: '/usage', name: '用量统计', icon: BarChart3 }
+]
 
 // 存储模式配置
 const modeConfig = computed(() => {
@@ -47,17 +56,42 @@ function handleLogout() {
 }
 
 function openFeedback() {
-  window.open('https://github.com/chenyme/grok2api/issues', '_blank')
+  window.open('https://github.com/chenyme/aiproxy2api/issues', '_blank')
+}
+
+function isActive(path: string) {
+  return route?.path === path
 }
 </script>
 
 <template>
   <header class="sticky top-0 z-50 w-full border-b border-border/40 bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60">
-    <div class="mx-auto flex h-14 max-w-7xl items-center px-6">
-      <div class="mr-4 flex items-baseline gap-3">
-        <span class="font-bold text-xl">Grok2API</span>
+    <div class="flex h-14 items-center px-6">
+      <!-- Logo -->
+      <div class="mr-2 flex items-baseline gap-2">
+        <span class="font-bold text-xl">AiProxy2Api</span>
         <span class="text-xs text-gray-400">by @Chenyme</span>
       </div>
+      
+      <!-- 主导航菜单 -->
+      <nav class="flex items-center gap-1">
+        <router-link
+          v-for="item in navItems"
+          :key="item.path"
+          :to="item.path"
+          :class="[
+            'inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded-md transition-colors',
+            isActive(item.path)
+              ? 'bg-accent text-accent-foreground'
+              : 'text-muted-foreground hover:bg-accent/50 hover:text-foreground'
+          ]"
+        >
+          <component :is="item.icon" class="h-4 w-4" />
+          {{ item.name }}
+        </router-link>
+      </nav>
+
+      <!-- 右侧操作区 -->
       <div class="flex flex-1 items-center justify-end">
         <div class="flex items-center gap-2">
           <!-- Storage Mode Badge -->

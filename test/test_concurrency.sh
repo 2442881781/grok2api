@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# Grok2API 并发测试脚本（Shell版本）
+# AiProxy2Api 并发测试脚本（Shell版本）
 # 使用 curl 和 GNU parallel 进行并发测试
 
 set -e
@@ -19,7 +19,7 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 echo -e "${BLUE}╔══════════════════════════════════════════════════════════╗${NC}"
-echo -e "${BLUE}║          Grok2API 并发性能测试工具 (Shell版)             ║${NC}"
+echo -e "${BLUE}║          AiProxy2Api 并发性能测试工具 (Shell版)             ║${NC}"
 echo -e "${BLUE}╚══════════════════════════════════════════════════════════╝${NC}"
 echo ""
 echo -e "${GREEN}🔗 测试目标:${NC} $BASE_URL"

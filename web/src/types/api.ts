@@ -3,7 +3,7 @@
  * Requirements: 7.1
  */
 
-import type { Token, TokenStats, TestTokenResult } from './token'
+import type { Token, TokenStats, TestTokenResult, ProviderTokenStats } from './token'
 import type { GlobalConfig, GrokConfig, CacheSize } from './settings'
 
 /** 通用 API 响应 */
@@ -30,6 +30,8 @@ export interface TokenStatsResponse extends ApiResponse<{
   normal: TokenStats
   super: TokenStats
   total: number
+  /** 按 Provider 分组的统计 */
+  by_provider?: ProviderTokenStats[]
 }> {}
 
 /** 添加 Token 响应 */
@@ -125,4 +127,32 @@ export interface ChatCompletionChunk {
   created: number
   model: string
   choices: ChatCompletionStreamChoice[]
+}
+
+/** 模型信息 (来自 /v1/models API) */
+export interface ModelInfo {
+  id: string
+  object: string
+  created: number
+  owned_by: string
+  provider: string
+  provider_display: string
+  name: string
+  capabilities: string[]
+  max_tokens: number
+  context_window: number
+  is_default: boolean
+}
+
+/** 模型列表响应 */
+export interface ModelsListResponse {
+  object: 'list'
+  data: ModelInfo[]
+}
+
+/** 按 Provider 分组的模型 */
+export interface ModelGroup {
+  provider: string
+  provider_display: string
+  models: ModelInfo[]
 }

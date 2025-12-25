@@ -1,31 +1,25 @@
 <script setup lang="ts">
 /**
  * ChatView - Chat 测试页面
- * Requirements: 5.1, 5.2, 5.3, 5.5
+ * Requirements: 5.1, 5.2, 5.3, 5.5, 10.7
  * - 5.1: 显示聊天界面和消息输入
  * - 5.2: 调用 chat API 并显示流式响应
  * - 5.3: 支持模型选择
  * - 5.5: 支持清空对话
+ * - 10.7: 处理 Provider 禁用时的模型切换
  */
-import { ref, computed, onMounted, nextTick, watch, defineProps, withDefaults } from 'vue'
+import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
-
-// Props
-interface Props {
-  embedded?: boolean
-}
-
-withDefaults(defineProps<Props>(), {
-  embedded: false
-})
 import { storeToRefs } from 'pinia'
 import { useChatStore } from '@/stores/chat'
 import { useSettingsStore } from '@/stores/settings'
 import { toast } from '@/composables/useToast'
+import AppHeader from '@/components/layout/AppHeader.vue'
 import UiButton from '@/components/ui/Button.vue'
-import UiSelect from '@/components/ui/Select.vue'
-import { Send, Trash2, Bot, User, Loader2, Image, X } from 'lucide-vue-next'
+import ModelSelector from '@/components/chat/ModelSelector.vue'
+import { Send, Trash2, Bot, User, Loader2, Image, X, AlertCircle } from 'lucide-vue-next'
+import type { ModelInfo } from '@/types'
 
 // 配置 marked
 marked.setOptions({
@@ -41,7 +35,17 @@ function renderMarkdown(content: string): string {
 
 const chatStore = useChatStore()
 const settingsStore = useSettingsStore()
-const { messages, model, availableModels, loading, streamingContent, hasMessages } = storeToRefs(chatStore)
+const { 
+  messages, 
+  model, 
+  availableModels, 
+  loading, 
+  streamingContent, 
+  hasMessages,
+  currentModel,
+  modelsLoading,
+  modelsError
+} = storeToRefs(chatStore)
 
 const inputMessage = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
@@ -60,19 +64,30 @@ const fileInput = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
 
 // 是否是视频模型
-const isVideoModel = computed(() => model.value === 'grok-imagine-0.9')
+const isVideoModel = computed(() => {
+  return currentModel.value?.capabilities?.includes('video_generation') || 
+         model.value.includes('imagine')
+})
+
+// 是否是图片生成模型
+const isImageModel = computed(() => {
+  return currentModel.value?.capabilities?.includes('image_generation')
+})
 
 // 默认 API Key（从 settings 获取）
 const defaultApiKey = computed(() => settingsStore.grok?.api_key || '')
 
-// 模型分组选项
-const modelOptions = computed(() => {
-  const textModels = availableModels.value.filter(m => m !== 'grok-imagine-0.9')
-  const videoModels = availableModels.value.filter(m => m === 'grok-imagine-0.9')
-  return [
-    { label: '文本模型', options: textModels.map(m => ({ value: m, label: m === 'grok-4-heavy' ? 'grok-4-heavy (Super)' : m })) },
-    { label: '图片/视频模型', options: videoModels.map(m => ({ value: m, label: 'grok-imagine-0.9 (视频生成)' })) }
-  ]
+// 转换模型列表为 ModelSelector 需要的格式
+const modelSelectorItems = computed(() => {
+  return availableModels.value.map(m => ({
+    id: m.id,
+    name: m.name,
+    provider: m.provider,
+    provider_display: m.provider_display,
+    capabilities: m.capabilities as any[],
+    max_tokens: m.max_tokens,
+    is_default: m.is_default
+  }))
 })
 
 // 计算当前显示的消息（包括流式内容）
@@ -90,13 +105,15 @@ const displayMessages = computed(() => {
 
 // 初始化
 onMounted(async () => {
-  await chatStore.fetchModels()
-  // 总是获取最新的设置，确保 API Key 是最新的
+  // 先获取设置，确保 API Key 可用
   await settingsStore.fetchSettings()
   // 设置默认 API Key
-  if (settingsStore.grok?.api_key) {
-    customApiKey.value = settingsStore.grok.api_key
+  const apiKey = settingsStore.grok?.api_key || ''
+  if (apiKey) {
+    customApiKey.value = apiKey
   }
+  // 然后获取模型列表，传入 API Key
+  await chatStore.fetchModels(apiKey)
 })
 
 // 滚动到底部
@@ -113,11 +130,33 @@ watch([messages, streamingContent], () => {
   scrollToBottom()
 })
 
+// 处理模型变更
+function handleModelChange(newModel: ModelInfo | undefined) {
+  if (newModel) {
+    chatStore.setModel(newModel.id)
+  }
+}
+
+// 处理模型不可用
+function handleModelUnavailable() {
+  const fallbackModel = chatStore.handleModelUnavailable()
+  if (fallbackModel) {
+    toast.warning(`当前模型不可用，已切换到 ${fallbackModel.name}`)
+  } else {
+    toast.error('没有可用的模型')
+  }
+}
+
 // 发送消息
 async function handleSend() {
   const content = inputMessage.value.trim()
   if (!content && uploadedImages.value.length === 0) return
   if (loading.value) return
+
+  // 检查模型是否可用
+  if (!currentModel.value && availableModels.value.length > 0) {
+    handleModelUnavailable()
+  }
 
   inputMessage.value = ''
   status.value = '发送中...'
@@ -160,11 +199,6 @@ function handleClear() {
   tokenCount.value = '-'
   uploadedImages.value = []
   toast.success('对话已清空')
-}
-
-// 切换模型
-function handleModelChange(newModel: string | number) {
-  chatStore.setModel(String(newModel))
 }
 
 // 图片上传处理
@@ -232,30 +266,70 @@ function formatTime(timestamp: number): string {
     minute: '2-digit'
   })
 }
+
+// 重新加载模型列表
+async function reloadModels() {
+  const apiKey = customApiKey.value || settingsStore.grok?.api_key || ''
+  await chatStore.fetchModels(apiKey)
+  if (!modelsError.value) {
+    toast.success('模型列表已刷新')
+  }
+}
 </script>
 
 <template>
-  <div class="grid gap-6 lg:grid-cols-4">
+  <div class="min-h-screen bg-background">
+    <AppHeader />
+    
+    <main class="mx-auto max-w-7xl px-6 py-6">
+      <div class="grid gap-6 lg:grid-cols-4">
     <!-- 左侧配置区 -->
     <div class="lg:col-span-1 space-y-4">
       <!-- 请求配置 -->
       <div class="rounded-lg border border-border bg-background p-4">
         <h3 class="text-sm font-semibold mb-4">请求配置</h3>
         <div class="space-y-4">
+          <!-- 模型选择器 -->
           <div class="space-y-2">
-            <label class="text-sm font-medium text-muted-foreground">模型</label>
-            <select
-              :value="model"
-              class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
-              @change="handleModelChange(($event.target as HTMLSelectElement).value)"
-            >
-              <optgroup v-for="group in modelOptions" :key="group.label" :label="group.label">
-                <option v-for="opt in group.options" :key="opt.value" :value="opt.value">
-                  {{ opt.label }}
-                </option>
-              </optgroup>
-            </select>
+            <div class="flex items-center justify-between">
+              <label class="text-sm font-medium text-muted-foreground">模型</label>
+              <button
+                v-if="modelsError"
+                class="text-xs text-primary hover:underline"
+                @click="reloadModels"
+              >
+                重试
+              </button>
+            </div>
+            
+            <!-- 加载状态 -->
+            <div v-if="modelsLoading" class="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 class="h-4 w-4 animate-spin" />
+              加载模型列表...
+            </div>
+            
+            <!-- 错误状态 -->
+            <div v-else-if="modelsError" class="flex items-center gap-2 text-sm text-destructive">
+              <AlertCircle class="h-4 w-4" />
+              {{ modelsError }}
+            </div>
+            
+            <!-- 模型选择器 -->
+            <ModelSelector
+              v-else
+              v-model="model"
+              :models="modelSelectorItems"
+              :disabled="loading"
+              @change="handleModelChange"
+            />
+            
+            <!-- 当前模型信息 -->
+            <div v-if="currentModel" class="text-xs text-muted-foreground">
+              <span>{{ currentModel.provider_display }}</span>
+              <span v-if="currentModel.max_tokens"> · 最大 {{ currentModel.max_tokens }} tokens</span>
+            </div>
           </div>
+          
           <div class="space-y-2">
             <label class="text-sm font-medium text-muted-foreground">流式输出</label>
             <select
@@ -434,5 +508,7 @@ function formatTime(timestamp: number): string {
         </div>
       </div>
     </div>
+      </div>
+    </main>
   </div>
 </template>

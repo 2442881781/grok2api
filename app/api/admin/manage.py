@@ -92,6 +92,7 @@ class DeleteTokensRequest(BaseModel):
 class TokenInfo(BaseModel):
     token: str
     token_type: str
+    provider: str = "grok"  # 默认为 grok
     created_time: Optional[int] = None
     remaining_queries: int
     heavy_remaining_queries: int
@@ -125,6 +126,12 @@ class UpdateTokenNoteRequest(BaseModel):
 
 class TestTokenRequest(BaseModel):
     token: str
+    token_type: str
+
+
+class UpdateTokenValueRequest(BaseModel):
+    old_token: str
+    new_token: str
     token_type: str
 
 
@@ -312,6 +319,7 @@ async def list_tokens(_: bool = Depends(verify_admin_session)) -> TokenListRespo
             token_list.append(TokenInfo(
                 token=token,
                 token_type="sso",
+                provider=data.get("provider", "grok"),
                 created_time=parse_created_time(data.get("createdTime")),
                 remaining_queries=data.get("remainingQueries", -1),
                 heavy_remaining_queries=data.get("heavyremainingQueries", -1),
@@ -325,6 +333,7 @@ async def list_tokens(_: bool = Depends(verify_admin_session)) -> TokenListRespo
             token_list.append(TokenInfo(
                 token=token,
                 token_type="ssoSuper",
+                provider=data.get("provider", "grok"),
                 created_time=parse_created_time(data.get("createdTime")),
                 remaining_queries=data.get("remainingQueries", -1),
                 heavy_remaining_queries=data.get("heavyremainingQueries", -1),
@@ -533,9 +542,45 @@ async def get_stats(_: bool = Depends(verify_admin_session)) -> Dict[str, Any]:
         normal_stats = calculate_token_stats(all_tokens.get(TokenType.NORMAL.value, {}), "normal")
         super_stats = calculate_token_stats(all_tokens.get(TokenType.SUPER.value, {}), "super")
         total = normal_stats["total"] + super_stats["total"]
+        
+        # 按 Provider 分组统计
+        provider_stats: Dict[str, Dict[str, Any]] = {}
+        provider_display_names = {
+            "grok": "xAI",
+            "openai": "OpenAI",
+            "claude": "Anthropic",
+            "gemini": "Google"
+        }
+        
+        for token_type_value, tokens in all_tokens.items():
+            for token, data in tokens.items():
+                provider = data.get("provider", "grok")
+                if provider not in provider_stats:
+                    provider_stats[provider] = {
+                        "provider": provider,
+                        "provider_display": provider_display_names.get(provider, provider),
+                        "stats": {"total": 0, "active": 0, "unused": 0, "limited": 0, "expired": 0}
+                    }
+                
+                stats = provider_stats[provider]["stats"]
+                stats["total"] += 1
+                
+                status = data.get("status")
+                remaining = data.get("remainingQueries", -1)
+                
+                if status == "expired":
+                    stats["expired"] += 1
+                elif remaining == -1:
+                    stats["unused"] += 1
+                elif remaining == 0:
+                    stats["limited"] += 1
+                else:
+                    stats["active"] += 1
+        
+        by_provider = list(provider_stats.values())
 
         logger.debug(f"[Admin] 统计信息获取成功 - 普通Token: {normal_stats['total']}, Super Token: {super_stats['total']}, 总计: {total}")
-        return {"success": True, "data": {"normal": normal_stats, "super": super_stats, "total": total}}
+        return {"success": True, "data": {"normal": normal_stats, "super": super_stats, "total": total, "by_provider": by_provider}}
 
     except Exception as e:
         logger.error(f"[Admin] 获取统计信息异常: {e}")
@@ -617,6 +662,25 @@ async def update_token_note(request: UpdateTokenNoteRequest, _: bool = Depends(v
         raise HTTPException(status_code=500, detail={"error": f"更新失败: {e}", "code": "UPDATE_NOTE_ERROR"})
 
 
+@router.post("/api/tokens/update")
+async def update_token_value(request: UpdateTokenValueRequest, _: bool = Depends(verify_admin_session)) -> Dict[str, Any]:
+    """更新Token值"""
+    try:
+        logger.debug(f"[Admin] 更新Token值: {request.old_token[:10]}... -> {request.new_token[:10]}...")
+
+        token_type = validate_token_type(request.token_type)
+        await token_manager.update_token_value(request.old_token, request.new_token, token_type)
+
+        logger.debug(f"[Admin] Token值更新成功")
+        return {"success": True, "message": "Token更新成功", "new_token": request.new_token}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[Admin] Token值更新异常: {e}")
+        raise HTTPException(status_code=500, detail={"error": f"更新失败: {e}", "code": "UPDATE_TOKEN_ERROR"})
+
+
 @router.post("/api/tokens/test")
 async def test_token(request: TestTokenRequest, _: bool = Depends(verify_admin_session)) -> Dict[str, Any]:
     """测试Token可用性"""
@@ -660,3 +724,319 @@ async def test_token(request: TestTokenRequest, _: bool = Depends(verify_admin_s
     except Exception as e:
         logger.error(f"[Admin] Token测试异常: {e}")
         raise HTTPException(status_code=500, detail={"error": f"测试失败: {e}", "code": "TEST_TOKEN_ERROR"})
+
+
+# === Provider 管理 API ===
+# Requirements: 9.1, 9.5
+
+from app.services.providers.registry import provider_registry
+
+
+class UpdateProviderConfigRequest(BaseModel):
+    """更新 Provider 配置请求"""
+    config: Dict[str, Any]
+
+
+class ToggleProviderRequest(BaseModel):
+    """启用/禁用 Provider 请求"""
+    enabled: bool
+
+
+@router.get("/api/providers")
+async def list_providers(_: bool = Depends(verify_admin_session)) -> Dict[str, Any]:
+    """
+    列出所有 Provider
+    
+    返回所有已注册的 Provider 及其状态信息。
+    
+    Requirements: 9.1
+    """
+    try:
+        logger.debug("[Admin] 获取 Provider 列表")
+        
+        providers = provider_registry.list_providers()
+        provider_list = []
+        
+        for provider in providers:
+            provider_info = {
+                "name": provider.name,
+                "display_name": provider.display_name,
+                "enabled": provider.is_enabled(),
+                "models_count": len(provider.supported_models),
+                "models": [
+                    {
+                        "id": model.id,
+                        "name": model.name,
+                        "capabilities": [c.value for c in model.capabilities],
+                        "max_tokens": model.max_tokens,
+                        "is_default": model.is_default,
+                    }
+                    for model in provider.supported_models
+                ],
+            }
+            provider_list.append(provider_info)
+        
+        # 如果没有注册的 Provider，返回配置中的 Provider 信息
+        if not provider_list:
+            # 从配置获取 Provider 信息
+            for provider_name in ["grok", "openai", "claude", "gemini"]:
+                config = setting.get_provider_config(provider_name)
+                provider_info = {
+                    "name": provider_name,
+                    "display_name": provider_name.capitalize(),
+                    "enabled": config.get("enabled", False),
+                    "models_count": 0,
+                    "models": [],
+                    "config_only": True,  # 标记为仅配置，未实例化
+                }
+                provider_list.append(provider_info)
+        
+        logger.debug(f"[Admin] Provider 列表获取成功: {len(provider_list)} 个")
+        return {"success": True, "data": provider_list}
+        
+    except Exception as e:
+        logger.error(f"[Admin] 获取 Provider 列表异常: {e}")
+        raise HTTPException(
+            status_code=500, 
+            detail={"error": f"获取失败: {e}", "code": "PROVIDER_LIST_ERROR"}
+        )
+
+
+@router.get("/api/providers/{name}/config")
+async def get_provider_config(name: str, _: bool = Depends(verify_admin_session)) -> Dict[str, Any]:
+    """
+    获取 Provider 配置 schema 和当前配置
+    
+    返回 Provider 的配置 JSON Schema（用于前端动态渲染表单）和当前配置值。
+    
+    Requirements: 9.1
+    """
+    try:
+        logger.debug(f"[Admin] 获取 Provider 配置: {name}")
+        
+        # 尝试从 Registry 获取 Provider
+        provider = provider_registry.get_provider(name)
+        
+        if provider:
+            # 从 Provider 实例获取 schema
+            config_schema = provider.config_schema
+            current_config = setting.get_provider_config(name)
+            
+            # 隐藏敏感信息
+            safe_config = current_config.copy()
+            if "api_key" in safe_config and safe_config["api_key"]:
+                safe_config["api_key"] = "***" + safe_config["api_key"][-4:] if len(safe_config["api_key"]) > 4 else "***"
+            
+            return {
+                "success": True,
+                "data": {
+                    "name": provider.name,
+                    "display_name": provider.display_name,
+                    "enabled": provider.is_enabled(),
+                    "config_schema": config_schema,
+                    "current_config": safe_config,
+                }
+            }
+        else:
+            # Provider 未注册，返回默认 schema
+            default_schemas = {
+                "grok": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean", "title": "启用", "default": True},
+                        "cf_clearance": {"type": "string", "title": "CF Clearance"},
+                        "x_statsig_id": {"type": "string", "title": "X Statsig ID"},
+                        "dynamic_statsig": {"type": "boolean", "title": "动态 Statsig", "default": True},
+                        "proxy_url": {"type": "string", "title": "服务代理"},
+                        "proxy_pool_url": {"type": "string", "title": "代理池 URL"},
+                        "proxy_pool_interval": {"type": "integer", "title": "代理池刷新间隔(秒)", "default": 300},
+                        "filtered_tags": {"type": "string", "title": "过滤标签"},
+                        "show_thinking": {"type": "boolean", "title": "显示思考", "default": True},
+                        "temporary": {"type": "boolean", "title": "临时会话", "default": False},
+                        "timeout": {"type": "integer", "title": "超时(秒)", "default": 120},
+                    }
+                },
+                "openai": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean", "title": "启用", "default": False},
+                        "api_key": {"type": "string", "title": "API Key", "format": "password"},
+                        "base_url": {"type": "string", "title": "Base URL", "default": "https://api.openai.com/v1"},
+                        "organization_id": {"type": "string", "title": "Organization ID"},
+                        "proxy_url": {"type": "string", "title": "代理"},
+                        "timeout": {"type": "integer", "title": "超时(秒)", "default": 120},
+                        "max_retries": {"type": "integer", "title": "最大重试", "default": 3},
+                    },
+                    "required": ["api_key"]
+                },
+                "claude": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean", "title": "启用", "default": False},
+                        "api_key": {"type": "string", "title": "API Key", "format": "password"},
+                        "base_url": {"type": "string", "title": "Base URL", "default": "https://api.anthropic.com"},
+                        "max_tokens": {"type": "integer", "title": "默认 Max Tokens", "default": 4096},
+                        "proxy_url": {"type": "string", "title": "代理"},
+                        "timeout": {"type": "integer", "title": "超时(秒)", "default": 120},
+                    },
+                    "required": ["api_key"]
+                },
+                "gemini": {
+                    "type": "object",
+                    "properties": {
+                        "enabled": {"type": "boolean", "title": "启用", "default": False},
+                        "api_key": {"type": "string", "title": "API Key", "format": "password"},
+                        "base_url": {"type": "string", "title": "Base URL", "default": "https://generativelanguage.googleapis.com/v1beta"},
+                        "project_id": {"type": "string", "title": "Project ID"},
+                        "location": {"type": "string", "title": "Location", "default": "us-central1"},
+                        "proxy_url": {"type": "string", "title": "代理"},
+                        "timeout": {"type": "integer", "title": "超时(秒)", "default": 120},
+                    },
+                    "required": ["api_key"]
+                },
+            }
+            
+            if name not in default_schemas:
+                raise HTTPException(
+                    status_code=404,
+                    detail={"error": f"Provider '{name}' not found", "code": "PROVIDER_NOT_FOUND"}
+                )
+            
+            current_config = setting.get_provider_config(name)
+            
+            # 隐藏敏感信息
+            safe_config = current_config.copy()
+            if "api_key" in safe_config and safe_config["api_key"]:
+                safe_config["api_key"] = "***" + safe_config["api_key"][-4:] if len(safe_config["api_key"]) > 4 else "***"
+            
+            return {
+                "success": True,
+                "data": {
+                    "name": name,
+                    "display_name": name.capitalize(),
+                    "enabled": current_config.get("enabled", False),
+                    "config_schema": default_schemas[name],
+                    "current_config": safe_config,
+                }
+            }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[Admin] 获取 Provider 配置异常: {e}")
+        raise HTTPException(
+            status_code=500, 
+            detail={"error": f"获取失败: {e}", "code": "PROVIDER_CONFIG_ERROR"}
+        )
+
+
+@router.put("/api/providers/{name}/config")
+async def update_provider_config(
+    name: str, 
+    request: UpdateProviderConfigRequest, 
+    _: bool = Depends(verify_admin_session)
+) -> Dict[str, Any]:
+    """
+    更新 Provider 配置
+    
+    更新指定 Provider 的配置并保存到配置文件。
+    
+    Requirements: 9.5
+    """
+    try:
+        logger.debug(f"[Admin] 更新 Provider 配置: {name}")
+        
+        # 验证 Provider 名称
+        valid_providers = ["grok", "openai", "claude", "gemini"]
+        if name not in valid_providers:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": f"Provider '{name}' not found", "code": "PROVIDER_NOT_FOUND"}
+            )
+        
+        # 获取当前配置
+        current_config = setting.get_provider_config(name)
+        
+        # 合并新配置（保留未提供的字段）
+        new_config = current_config.copy()
+        for key, value in request.config.items():
+            # 如果 api_key 是 "***" 开头，保留原值
+            if key == "api_key" and isinstance(value, str) and value.startswith("***"):
+                continue
+            new_config[key] = value
+        
+        # 保存配置
+        await setting.save_provider_config(name, new_config)
+        
+        # 如果 Provider 已注册，更新其状态
+        provider = provider_registry.get_provider(name)
+        if provider:
+            if new_config.get("enabled", False):
+                provider.enable()
+            else:
+                provider.disable()
+        
+        logger.debug(f"[Admin] Provider 配置更新成功: {name}")
+        return {"success": True, "message": f"Provider '{name}' 配置更新成功"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[Admin] 更新 Provider 配置异常: {e}")
+        raise HTTPException(
+            status_code=500, 
+            detail={"error": f"更新失败: {e}", "code": "PROVIDER_CONFIG_UPDATE_ERROR"}
+        )
+
+
+@router.post("/api/providers/{name}/toggle")
+async def toggle_provider(
+    name: str, 
+    request: ToggleProviderRequest, 
+    _: bool = Depends(verify_admin_session)
+) -> Dict[str, Any]:
+    """
+    启用/禁用 Provider
+    
+    快速切换 Provider 的启用状态。
+    
+    Requirements: 9.5
+    """
+    try:
+        logger.debug(f"[Admin] 切换 Provider 状态: {name} -> {request.enabled}")
+        
+        # 验证 Provider 名称
+        valid_providers = ["grok", "openai", "claude", "gemini"]
+        if name not in valid_providers:
+            raise HTTPException(
+                status_code=404,
+                detail={"error": f"Provider '{name}' not found", "code": "PROVIDER_NOT_FOUND"}
+            )
+        
+        # 获取当前配置并更新 enabled 字段
+        current_config = setting.get_provider_config(name)
+        current_config["enabled"] = request.enabled
+        
+        # 保存配置
+        await setting.save_provider_config(name, current_config)
+        
+        # 如果 Provider 已注册，更新其状态
+        provider = provider_registry.get_provider(name)
+        if provider:
+            if request.enabled:
+                provider.enable()
+            else:
+                provider.disable()
+        
+        status = "启用" if request.enabled else "禁用"
+        logger.debug(f"[Admin] Provider 状态切换成功: {name} -> {status}")
+        return {"success": True, "message": f"Provider '{name}' 已{status}"}
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"[Admin] 切换 Provider 状态异常: {e}")
+        raise HTTPException(
+            status_code=500, 
+            detail={"error": f"切换失败: {e}", "code": "PROVIDER_TOGGLE_ERROR"}
+        )

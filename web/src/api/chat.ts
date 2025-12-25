@@ -1,13 +1,14 @@
 /**
  * Chat API
- * Requirements: 7.1
+ * Requirements: 7.1, 10.3
  */
 
 import { useSettingsStore } from '@/stores/settings'
 import type {
   ChatCompletionRequest,
-  ChatCompletionResponse,
-  ChatMessage
+  ChatMessage,
+  ModelInfo,
+  ModelsListResponse
 } from '@/types'
 
 /**
@@ -31,7 +32,7 @@ function getApiKey(customApiKey?: string): string {
  */
 export async function sendChatMessageStream(
   messages: ChatMessage[],
-  model: string = 'grok-4.1',
+  model: string = 'grok/grok-4.1',
   onChunk: (content: string) => void,
   onDone?: () => void,
   onError?: (error: Error) => void,
@@ -103,7 +104,37 @@ export async function sendChatMessageStream(
 }
 
 /**
- * 获取可用模型列表
+ * 从 API 获取可用模型列表
+ * Requirements: 10.3
+ * @param customApiKey 自定义 API Key（可选）
+ */
+export async function getModelsFromApi(customApiKey?: string): Promise<ModelInfo[]> {
+  try {
+    const response = await fetch(
+      `${import.meta.env.VITE_API_BASE_URL || ''}/v1/models`,
+      {
+        method: 'GET',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${getApiKey(customApiKey)}`
+        }
+      }
+    )
+
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`)
+    }
+
+    const data: ModelsListResponse = await response.json()
+    return data.data || []
+  } catch (error) {
+    console.error('Failed to fetch models from API:', error)
+    throw error
+  }
+}
+
+/**
+ * 获取可用模型列表（旧版，硬编码）
  * 硬编码模型列表，与后端 Models 枚举保持一致
  */
 export async function getModels(): Promise<string[]> {

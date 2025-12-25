@@ -69,6 +69,14 @@ export async function updateNote(data: UpdateNoteRequest): Promise<UpdateNoteRes
 }
 
 /**
+ * 更新 Token 值
+ */
+export async function updateTokenValue(data: { old_token: string; new_token: string; token_type: string }): Promise<{ success: boolean; message: string; new_token?: string }> {
+  const response = await api.post<{ success: boolean; message: string; new_token?: string }>('/api/tokens/update', data)
+  return response.data
+}
+
+/**
  * 测试 Token 有效性
  */
 export async function testToken(data: TestTokenRequest): Promise<TestTokenResponse> {

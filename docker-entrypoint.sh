@@ -2,14 +2,14 @@
 set -e
 
 # 初始化配置文件（如果不存在）
-echo "[Grok2API] 检查配置文件..."
+echo "[AiProxy2Api] 检查配置文件..."
 
 # 确保数据目录存在
 mkdir -p /app/data/temp/image /app/data/temp/video /app/logs
 
 # 如果 setting.toml 不存在，创建默认配置
 if [ ! -f /app/data/setting.toml ]; then
-    echo "[Grok2API] 初始化 setting.toml..."
+    echo "[AiProxy2Api] 初始化 setting.toml..."
     cat > /app/data/setting.toml << 'EOF'
 [global]
 base_url = "http://localhost:8000"
@@ -45,12 +45,12 @@ fi
 
 # 如果 token.json 不存在，创建空token文件
 if [ ! -f /app/data/token.json ]; then
-    echo "[Grok2API] 初始化 token.json..."
+    echo "[AiProxy2Api] 初始化 token.json..."
     echo '{"ssoNormal": {}, "ssoSuper": {}}' > /app/data/token.json
 fi
 
-echo "[Grok2API] 配置文件检查完成"
-echo "[Grok2API] 启动应用..."
+echo "[AiProxy2Api] 配置文件检查完成"
+echo "[AiProxy2Api] 启动应用..."
 
 # 执行传入的命令
 exec "$@"

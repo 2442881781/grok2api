@@ -15,26 +15,36 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    redirect: '/manage'
+    redirect: '/tokens'
   },
-  {
-    path: '/manage',
-    name: 'manage',
-    component: () => import('@/views/ManageView.vue'),
-    meta: { requiresAuth: true }
-  },
-  // 保留独立路由以兼容旧链接
   {
     path: '/tokens',
-    redirect: '/manage'
+    name: 'tokens',
+    component: () => import('@/views/TokensView.vue'),
+    meta: { requiresAuth: true }
   },
   {
     path: '/settings',
-    redirect: '/manage'
+    name: 'settings',
+    component: () => import('@/views/SettingsView.vue'),
+    meta: { requiresAuth: true }
   },
   {
     path: '/chat',
-    redirect: '/manage'
+    name: 'chat',
+    component: () => import('@/views/ChatView.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/usage',
+    name: 'usage',
+    component: () => import('@/views/UsageView.vue'),
+    meta: { requiresAuth: true }
+  },
+  // 兼容旧链接
+  {
+    path: '/manage',
+    redirect: '/tokens'
   }
 ]
 
@@ -55,9 +65,9 @@ router.beforeEach((to, _from, next) => {
   if (to.meta.requiresAuth && !authStore.isAuthenticated) {
     next('/login')
   }
-  // 已登录访问登录页 -> 跳转到管理页
+  // 已登录访问登录页 -> 跳转到凭证管理页
   else if (to.path === '/login' && authStore.isAuthenticated) {
-    next('/manage')
+    next('/tokens')
   }
   // 其他情况正常放行
   else {

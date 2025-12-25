@@ -1,4 +1,4 @@
-"""Grok2API"""
+"""AiProxy2Api"""
 
 import os
 import sys
@@ -17,6 +17,7 @@ from app.api.v1.chat import router as chat_router
 from app.api.v1.models import router as models_router
 from app.api.v1.images import router as images_router
 from app.api.admin.manage import router as admin_router
+from app.api.admin.usage import router as usage_router
 from app.services.mcp import mcp
 
 # 0. 兼容性检测
@@ -24,11 +25,11 @@ try:
     if sys.platform != 'win32':
         import uvloop
         uvloop.install()
-        logger.info("[Grok2API] 启用uvloop高性能事件循环")
+        logger.info("[AiProxy2Api] 启用uvloop高性能事件循环")
     else:
-        logger.info("[Grok2API] Windows系统，使用默认asyncio事件循环")
+        logger.info("[AiProxy2Api] Windows系统，使用默认asyncio事件循环")
 except ImportError:
-    logger.info("[Grok2API] uvloop未安装，使用默认asyncio事件循环")
+    logger.info("[AiProxy2Api] uvloop未安装，使用默认asyncio事件循环")
 
 # 1. 创建MCP的FastAPI应用实例
 mcp_app = mcp.http_app(stateless_http=True, transport="streamable-http")
@@ -59,7 +60,7 @@ async def lifespan(app: FastAPI):
     
     # 2. 重新加载配置
     await setting.reload()
-    logger.info("[Grok2API] 核心服务初始化完成")
+    logger.info("[AiProxy2Api] 核心服务初始化完成")
     
     # 2.5. 初始化代理池
     from app.core.proxy_pool import proxy_pool
@@ -70,7 +71,7 @@ async def lifespan(app: FastAPI):
     
     # 3. 异步加载 token 数据
     await token_manager._load_data()
-    logger.info("[Grok2API] Token数据加载完成")
+    logger.info("[AiProxy2Api] Token数据加载完成")
     
     # 4. 启动批量保存任务
     await token_manager.start_batch_save()
@@ -80,7 +81,7 @@ async def lifespan(app: FastAPI):
     await mcp_lifespan_context.__aenter__()
     logger.info("[MCP] MCP服务初始化完成")
 
-    logger.info("[Grok2API] 应用启动成功")
+    logger.info("[AiProxy2Api] 应用启动成功")
     
     try:
         yield
@@ -96,15 +97,15 @@ async def lifespan(app: FastAPI):
         
         # 3. 关闭核心服务
         await storage_manager.close()
-        logger.info("[Grok2API] 应用关闭成功")
+        logger.info("[AiProxy2Api] 应用关闭成功")
 
 
 # 初始化日志
-logger.info("[Grok2API] 应用正在启动...")
+logger.info("[AiProxy2Api] 应用正在启动...")
 
 # 创建FastAPI应用
 app = FastAPI(
-    title="Grok2API",
+    title="AiProxy2Api",
     description="Grok API 转换服务",
     version="1.3.1",
     lifespan=lifespan
@@ -127,6 +128,7 @@ app.include_router(chat_router, prefix="/v1")
 app.include_router(models_router, prefix="/v1")
 app.include_router(images_router)
 app.include_router(admin_router)
+app.include_router(usage_router)
 
 # 挂载静态文件
 app.mount("/static", StaticFiles(directory="app/template"), name="template")
@@ -143,7 +145,7 @@ async def health_check():
     """健康检查接口"""
     return {
         "status": "healthy",
-        "service": "Grok2API",
+        "service": "AiProxy2Api",
         "version": "1.0.3"
     }
 
@@ -161,7 +163,7 @@ if __name__ == "__main__":
     # 提示多进程模式
     if workers > 1:
         logger.info(
-            f"[Grok2API] 多进程模式已启用 (workers={workers})。"
+            f"[AiProxy2Api] 多进程模式已启用 (workers={workers})。"
             f"建议使用 Redis/MySQL 存储以获得最佳性能。"
         )
     

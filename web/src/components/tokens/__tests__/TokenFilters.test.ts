@@ -13,7 +13,8 @@ describe('TokenFilters', () => {
   const defaultFilters: TokenFiltersType = {
     type: 'all',
     status: 'all',
-    tag: ''
+    tag: '',
+    provider: 'all'
   }
 
   const availableTags = ['tag1', 'tag2', 'production', 'test']

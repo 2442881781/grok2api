@@ -66,7 +66,7 @@ async function handleLogin() {
 
     if (response.success) {
       toast.success('登录成功')
-      router.push('/manage')
+      router.push('/tokens')
     } else {
       // Requirements: 2.3 - 显示错误消息
       toast.error(response.message || '登录失败，请检查用户名和密码')
@@ -94,7 +94,7 @@ function onSubmit(event: Event) {
     <div class="sm:mx-auto sm:w-full sm:max-w-md">
       <!-- Logo / Title -->
       <div class="text-center">
-        <h1 class="text-4xl font-bold text-foreground">Grok2API</h1>
+        <h1 class="text-4xl font-bold text-foreground">AiProxy2Api</h1>
         <p class="mt-2 text-sm text-muted-foreground">管理员控制台</p>
       </div>
     </div>

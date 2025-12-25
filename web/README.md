@@ -1,6 +1,6 @@
-# Grok2API Web Frontend
+# AiProxy2Api Web Frontend
 
-基于 Vue 3 + TypeScript + Vite 构建的 Grok2API 管理界面。
+基于 Vue 3 + TypeScript + Vite 构建的 AiProxy2Api 管理界面。
 
 ## 技术栈
 
@@ -207,9 +207,9 @@ CMD ["nginx", "-g", "daemon off;"]
 - 会话持久化（localStorage）
 - 自动处理 401 未授权
 
-### Token 管理
-- Token 列表展示和统计
-- 批量添加/删除 Token
+### 凭证管理
+- 凭证列表展示和统计
+- 批量添加/删除凭证
 - 内联编辑标签和备注
 - 按类型/状态/标签筛选
 - Token 有效性测试

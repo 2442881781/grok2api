@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Grok2API 并发性能测试脚本
+AiProxy2Api 并发性能测试脚本
 
 测试不同并发级别下的API性能表现
 """
@@ -225,7 +225,7 @@ class ConcurrencyTester:
 
 async def main():
     """主函数"""
-    parser = argparse.ArgumentParser(description='Grok2API 并发性能测试')
+    parser = argparse.ArgumentParser(description='AiProxy2Api 并发性能测试')
     parser.add_argument('--url', default='http://localhost:8001', help='API 基础URL')
     parser.add_argument('--key', default='', help='API Key（可选）')
     parser.add_argument('-c', '--concurrency', type=int, default=10, help='并发数')
@@ -236,7 +236,7 @@ async def main():
     
     print(f"""
 ╔══════════════════════════════════════════════════════════╗
-║          Grok2API 并发性能测试工具                        ║
+║          AiProxy2Api 并发性能测试工具                        ║
 ╚══════════════════════════════════════════════════════════╝
 
 🔗 测试目标: {args.url}

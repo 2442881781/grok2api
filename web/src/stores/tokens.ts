@@ -1,6 +1,6 @@
 /**
  * Tokens Store - Token 管理状态
- * Requirements: 3.1, 3.2, 3.3, 3.4, 3.7
+ * Requirements: 3.1, 3.2, 3.3, 3.4, 3.7, 12.1, 12.2, 12.3
  */
 
 import { defineStore } from 'pinia'
@@ -15,7 +15,9 @@ import type {
   UpdateTagsRequest,
   UpdateNoteRequest,
   TestTokenRequest,
-  TestTokenResponse
+  TestTokenResponse,
+  ProviderTokenStats,
+  ProviderName
 } from '@/types'
 
 const defaultStats: TokenStats = {
@@ -33,26 +35,33 @@ export const useTokensStore = defineStore('tokens', () => {
     normal: TokenStats
     super: TokenStats
     total: number
+    by_provider: ProviderTokenStats[]
   }>({
     normal: { ...defaultStats },
     super: { ...defaultStats },
-    total: 0
+    total: 0,
+    by_provider: []
   })
   const loading = ref(false)
   const filters = ref<TokenFilters>({
     type: 'all',
     status: 'all',
-    tag: ''
+    tag: '',
+    provider: 'all'
   })
   const selectedTokens = ref<string[]>([])
 
   // Getters
   /**
    * 根据筛选条件过滤 Token 列表
-   * Requirements: 3.7
+   * Requirements: 3.7, 12.1
    */
   const filteredTokens = computed(() => {
     return tokens.value.filter((token) => {
+      // Provider 筛选
+      if (filters.value.provider !== 'all' && token.provider !== filters.value.provider) {
+        return false
+      }
       // 类型筛选
       if (filters.value.type !== 'all' && token.token_type !== filters.value.type) {
         return false
@@ -80,6 +89,20 @@ export const useTokensStore = defineStore('tokens', () => {
     return Array.from(tagSet).sort()
   })
 
+  /**
+   * 获取所有可用的 Provider 列表
+   * Requirements: 12.1
+   */
+  const availableProviders = computed(() => {
+    const providerSet = new Set<ProviderName>()
+    tokens.value.forEach((token) => {
+      if (token.provider) {
+        providerSet.add(token.provider)
+      }
+    })
+    return Array.from(providerSet).sort()
+  })
+
   // Actions
   /**
    * 获取 Token 列表
@@ -96,12 +119,17 @@ export const useTokensStore = defineStore('tokens', () => {
 
   /**
    * 获取 Token 统计信息
-   * Requirements: 3.1
+   * Requirements: 3.1, 12.3
    */
   async function fetchStats(): Promise<void> {
     const data = await tokensApi.getTokenStats()
     if (data) {
-      stats.value = data
+      stats.value = {
+        normal: data.normal,
+        super: data.super,
+        total: data.total,
+        by_provider: data.by_provider || []
+      }
     }
   }
 
@@ -182,6 +210,21 @@ export const useTokensStore = defineStore('tokens', () => {
   }
 
   /**
+   * 更新 Token 值
+   */
+  async function updateTokenValue(data: { old_token: string; new_token: string; token_type: string }): Promise<{ success: boolean; message?: string }> {
+    const response = await tokensApi.updateTokenValue(data)
+    if (response.success) {
+      // 刷新列表以获取更新后的数据
+      await fetchTokens()
+    }
+    return {
+      success: response.success,
+      message: response.message
+    }
+  }
+
+  /**
    * 测试 Token 有效性
    */
   async function testToken(data: TestTokenRequest): Promise<TestTokenResponse> {
@@ -203,7 +246,8 @@ export const useTokensStore = defineStore('tokens', () => {
     filters.value = {
       type: 'all',
       status: 'all',
-      tag: ''
+      tag: '',
+      provider: 'all'
     }
   }
 
@@ -247,6 +291,7 @@ export const useTokensStore = defineStore('tokens', () => {
     // Getters
     filteredTokens,
     allTags,
+    availableProviders,
     // Actions
     fetchTokens,
     fetchStats,
@@ -254,6 +299,7 @@ export const useTokensStore = defineStore('tokens', () => {
     deleteTokens,
     updateTags,
     updateNote,
+    updateTokenValue,
     testToken,
     setFilters,
     resetFilters,
