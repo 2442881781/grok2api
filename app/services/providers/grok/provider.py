@@ -347,6 +347,89 @@ class GrokProvider(BaseProvider):
             logger.warning(f"[GrokProvider] Token 验证失败: {e}")
             return False
     
+    async def test_credential(self, credential: str, credential_type: str) -> Dict[str, Any]:
+        """
+        测试 Grok SSO 凭证可用性
+        
+        通过 token_manager.check_limits 验证凭证，并返回详细的测试结果。
+        
+        Args:
+            credential: SSO cookie 值
+            credential_type: 凭证类型（sso 或 ssoSuper）
+            
+        Returns:
+            Dict 包含测试结果详情
+        """
+        from app.models.grok_models import TokenType
+        
+        try:
+            auth_token = f"sso-rw={credential};sso={credential}"
+            result = await token_manager.check_limits(auth_token, "grok-4-fast")
+            
+            if result and result.get("unsupported"):
+                logger.debug(f"[GrokProvider] 限制接口不可用，跳过限制校验: {credential[:10]}...")
+                return {
+                    "success": True,
+                    "message": "无法获取限制信息（接口不可用），但凭证可能有效",
+                    "data": {
+                        "valid": True,
+                        "limits_supported": False
+                    }
+                }
+            if result:
+                logger.debug(f"[GrokProvider] 凭证测试成功: {credential[:10]}...")
+                return {
+                    "success": True,
+                    "message": "凭证有效",
+                    "data": {
+                        "valid": True,
+                        "limits_supported": True,
+                        "remaining_queries": result.get("remainingTokens", -1),
+                        "limit": result.get("limit", -1)
+                    }
+                }
+            else:
+                logger.warning(f"[GrokProvider] 凭证测试失败: {credential[:10]}...")
+                
+                # 获取凭证详细状态
+                all_credentials = token_manager.get_tokens()
+                credential_type_enum = TokenType.SUPER if credential_type == "ssoSuper" else TokenType.NORMAL
+                credential_data = all_credentials.get(credential_type_enum.value, {}).get(credential)
+                
+                if credential_data:
+                    if credential_data.get("status") == "expired":
+                        return {
+                            "success": False,
+                            "message": "凭证已失效",
+                            "data": {"valid": False, "error_type": "expired", "error_code": 401}
+                        }
+                    elif credential_data.get("remainingQueries") == 0:
+                        return {
+                            "success": False,
+                            "message": "凭证已被限流",
+                            "data": {"valid": False, "error_type": "limited", "error_code": "rate_limited"}
+                        }
+                    else:
+                        return {
+                            "success": False,
+                            "message": "服务器被block或网络错误",
+                            "data": {"valid": False, "error_type": "blocked", "error_code": 403}
+                        }
+                else:
+                    return {
+                        "success": False,
+                        "message": "凭证数据异常",
+                        "data": {"valid": False, "error_type": "unknown", "error_code": "data_error"}
+                    }
+                    
+        except Exception as e:
+            logger.error(f"[GrokProvider] 凭证测试异常: {e}")
+            return {
+                "success": False,
+                "message": f"测试失败: {str(e)}",
+                "data": {"valid": False, "error_type": "unknown", "error_code": "TEST_ERROR"}
+            }
+    
     def is_enabled(self) -> bool:
         """
         检查 Provider 是否启用

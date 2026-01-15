@@ -109,7 +109,7 @@ DEFAULT_PROVIDERS = {
         "max_retries": 3,
     },
     "gemini": {
-        "enabled": False,
+        "enabled": True,  # Gemini 支持 OAuth 模式，默认启用
         "api_key": "",
         "base_url": "https://generativelanguage.googleapis.com/v1beta",
         "project_id": "",

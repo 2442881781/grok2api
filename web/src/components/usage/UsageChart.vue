@@ -18,7 +18,7 @@ import {
   Filler,
   type TooltipItem
 } from 'chart.js'
-import { TrendingUp, PieChart } from 'lucide-vue-next'
+import { TrendingUp, PieChart, Clock } from 'lucide-vue-next'
 
 // 注册 Chart.js 组件
 ChartJS.register(
@@ -38,6 +38,11 @@ export interface DailyData {
   tokens: number
 }
 
+export interface HourlyData {
+  hour: number
+  tokens: number
+}
+
 export interface ModelData {
   model: string
   tokens: number
@@ -46,6 +51,8 @@ export interface ModelData {
 export interface UsageChartProps {
   /** 每日用量数据 */
   dailyData: DailyData[]
+  /** 24小时用量数据 */
+  hourlyData: HourlyData[]
   /** 模型用量分布数据 */
   modelData: ModelData[]
   /** 是否加载中 */
@@ -55,11 +62,12 @@ export interface UsageChartProps {
 const props = withDefaults(defineProps<UsageChartProps>(), {
   loading: false,
   dailyData: () => [],
+  hourlyData: () => [],
   modelData: () => []
 })
 
 // 当前显示的图表类型
-const activeChart = ref<'line' | 'pie'>('line')
+const activeChart = ref<'hourly' | 'line' | 'pie'>('hourly')
 
 // 颜色配置
 const chartColors = [
@@ -92,6 +100,85 @@ const lineChartData = computed(() => ({
       pointHoverRadius: 6
     }
   ]
+}))
+
+/**
+ * 24小时趋势图数据
+ */
+const hourlyChartData = computed(() => ({
+  labels: props.hourlyData.map(d => `${d.hour}:00`),
+  datasets: [
+    {
+      label: 'Token 用量',
+      data: props.hourlyData.map(d => d.tokens),
+      borderColor: 'rgb(34, 197, 94)',
+      backgroundColor: 'rgba(34, 197, 94, 0.1)',
+      fill: true,
+      tension: 0.3,
+      pointRadius: 3,
+      pointHoverRadius: 5
+    }
+  ]
+}))
+
+/**
+ * 24小时趋势图配置
+ */
+const hourlyChartOptions = computed(() => ({
+  responsive: true,
+  maintainAspectRatio: false,
+  plugins: {
+    legend: {
+      display: false
+    },
+    tooltip: {
+      backgroundColor: 'rgba(0, 0, 0, 0.8)',
+      titleColor: '#fff',
+      bodyColor: '#fff',
+      padding: 12,
+      cornerRadius: 8,
+      callbacks: {
+        title: (items: TooltipItem<'line'>[]) => {
+          const hour = items[0]?.label || ''
+          return `${hour}`
+        },
+        label: (context: TooltipItem<'line'>) => {
+          const value = context.parsed.y ?? 0
+          return `Token: ${value.toLocaleString()}`
+        }
+      }
+    }
+  },
+  scales: {
+    x: {
+      grid: {
+        display: false
+      },
+      ticks: {
+        color: 'rgb(107, 114, 128)',
+        maxRotation: 0,
+        callback: function(_value: string | number, index: number) {
+          // 只显示部分标签避免拥挤
+          return index % 3 === 0 ? `${index}:00` : ''
+        }
+      }
+    },
+    y: {
+      beginAtZero: true,
+      grid: {
+        color: 'rgba(0, 0, 0, 0.05)'
+      },
+      ticks: {
+        color: 'rgb(107, 114, 128)',
+        callback: (value: string | number) => {
+          const numValue = typeof value === 'string' ? parseFloat(value) : value
+          if (numValue >= 1000000) return (numValue / 1000000).toFixed(1) + 'M'
+          if (numValue >= 1000) return (numValue / 1000).toFixed(0) + 'K'
+          return numValue
+        }
+      }
+    }
+  }
 }))
 
 /**
@@ -206,6 +293,7 @@ function formatDate(dateStr: string): string {
 /**
  * 是否有数据
  */
+const hasHourlyData = computed(() => props.hourlyData.some(d => d.tokens > 0))
 const hasLineData = computed(() => props.dailyData.length > 0)
 const hasPieData = computed(() => props.modelData.length > 0)
 </script>
@@ -214,6 +302,18 @@ const hasPieData = computed(() => props.modelData.length > 0)
   <div class="rounded-lg border border-border bg-background p-4">
     <!-- 图表切换标签 -->
     <div class="flex items-center gap-2 mb-4">
+      <button
+        :class="[
+          'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors',
+          activeChart === 'hourly'
+            ? 'bg-primary text-primary-foreground'
+            : 'bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+        ]"
+        @click="activeChart = 'hourly'"
+      >
+        <Clock class="h-4 w-4" />
+        当日趋势
+      </button>
       <button
         :class="[
           'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm font-medium transition-colors',
@@ -250,7 +350,17 @@ const hasPieData = computed(() => props.modelData.length > 0)
         </div>
       </div>
 
-      <!-- 折线图 -->
+      <!-- 24小时趋势图 -->
+      <template v-else-if="activeChart === 'hourly'">
+        <div v-if="hasHourlyData" class="h-full">
+          <Line :data="hourlyChartData" :options="hourlyChartOptions" />
+        </div>
+        <div v-else class="h-full flex items-center justify-center text-muted-foreground">
+          暂无当日用量数据
+        </div>
+      </template>
+
+      <!-- 每日折线图 -->
       <template v-else-if="activeChart === 'line'">
         <div v-if="hasLineData" class="h-full">
           <Line :data="lineChartData" :options="lineChartOptions" />

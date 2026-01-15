@@ -147,11 +147,14 @@ class MysqlStorage(BaseStorage):
         self.data_dir = data_dir
         self._pool = None
         self._file = FileStorage(data_dir)
+        self._settings_storage = None
 
     async def init_db(self) -> None:
         """初始化MySQL"""
         try:
             import aiomysql
+            from app.core.settings_mysql import MysqlSettingsStorage
+            
             parsed = self._parse_url(self.database_url)
             logger.info(f"[Storage] MySQL: {parsed['user']}@{parsed['host']}:{parsed['port']}/{parsed['db']}")
 
@@ -161,7 +164,11 @@ class MysqlStorage(BaseStorage):
                 password=parsed['password'], db=parsed['db'], charset="utf8mb4",
                 autocommit=True, maxsize=10
             )
-            await self._create_tables()
+            
+            # 初始化结构化配置存储
+            self._settings_storage = MysqlSettingsStorage(self.database_url)
+            await self._settings_storage.init_db(self._pool)
+            
             await self._file.init_db()
             await self._sync_data()
 
@@ -204,82 +211,22 @@ class MysqlStorage(BaseStorage):
             pool.close()
             await pool.wait_closed()
 
-    async def _create_tables(self) -> None:
-        """创建表"""
-        tables = {
-            "grok_tokens": """
-                CREATE TABLE IF NOT EXISTS grok_tokens (
-                    id INT AUTO_INCREMENT PRIMARY KEY,
-                    data JSON NOT NULL,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """,
-            "grok_settings": """
-                CREATE TABLE IF NOT EXISTS grok_settings (
-                    id INT AUTO_INCREMENT PRIMARY KEY,
-                    data JSON NOT NULL,
-                    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
-                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-            """
-        }
-
-        async with self._pool.acquire() as conn:
-            async with conn.cursor() as cursor:
-                with warnings.catch_warnings():
-                    warnings.filterwarnings('ignore', message='.*already exists')
-                    for sql in tables.values():
-                        await cursor.execute(sql)
-                logger.info("[Storage] MySQL表就绪")
-
     async def _sync_data(self) -> None:
-        """同步数据"""
+        """同步 settings 数据"""
         try:
-            for table, key in [("grok_tokens", "sso"), ("grok_settings", "global")]:
-                data = await self._load_db(table)
-                if data:
-                    if table == "grok_tokens":
-                        await self._file.save_tokens(data)
-                    else:
-                        await self._file.save_config(data)
-                    logger.info(f"[Storage] {table.split('_')[1]}数据已从DB同步")
-                else:
-                    file_data = await (self._file.load_tokens() if table == "grok_tokens" else self._file.load_config())
-                    if file_data.get(key) or (table == "grok_tokens" and file_data.get("ssoSuper")):
-                        await self._save_db(table, file_data)
-                        logger.info(f"[Storage] {table.split('_')[1]}数据已初始化到DB")
+            # 从 MySQL 加载配置
+            data = await self._settings_storage.to_legacy_format()
+            if data and (data.get("global") or data.get("grok")):
+                await self._file.save_config(data)
+                logger.info("[Storage] settings 数据已从 DB 同步")
+            else:
+                # 从文件加载并同步到 DB
+                file_data = await self._file.load_config()
+                if file_data.get("global") or file_data.get("grok"):
+                    await self._settings_storage.from_legacy_format(file_data)
+                    logger.info("[Storage] settings 数据已初始化到 DB")
         except Exception as e:
             logger.warning(f"[Storage] 同步失败: {e}")
-
-    async def _load_db(self, table: str) -> Optional[Dict]:
-        """从DB加载"""
-        try:
-            async with self._pool.acquire() as conn:
-                async with conn.cursor() as cursor:
-                    await cursor.execute(f"SELECT data FROM {table} ORDER BY id DESC LIMIT 1")
-                    result = await cursor.fetchone()
-                    return orjson.loads(result[0]) if result else None
-        except Exception as e:
-            logger.error(f"[Storage] 加载{table}失败: {e}")
-            return None
-
-    async def _save_db(self, table: str, data: Dict) -> None:
-        """保存到DB"""
-        try:
-            async with self._pool.acquire() as conn:
-                async with conn.cursor() as cursor:
-                    json_data = orjson.dumps(data).decode()
-                    await cursor.execute(f"SELECT id FROM {table} ORDER BY id DESC LIMIT 1")
-                    result = await cursor.fetchone()
-
-                    if result:
-                        await cursor.execute(f"UPDATE {table} SET data = %s WHERE id = %s", (json_data, result[0]))
-                    else:
-                        await cursor.execute(f"INSERT INTO {table} (data) VALUES (%s)", (json_data,))
-        except Exception as e:
-            logger.error(f"[Storage] 保存{table}失败: {e}")
-            raise
 
     async def load_tokens(self) -> Dict[str, Any]:
         """加载token"""
@@ -288,16 +235,21 @@ class MysqlStorage(BaseStorage):
     async def save_tokens(self, data: Dict[str, Any]) -> None:
         """保存token"""
         await self._file.save_tokens(data)
-        await self._save_db("grok_tokens", data)
 
     async def load_config(self) -> Dict[str, Any]:
         """加载配置"""
+        # 优先从 MySQL 加载
+        if self._settings_storage:
+            data = await self._settings_storage.to_legacy_format()
+            if data:
+                return data
         return await self._file.load_config()
 
     async def save_config(self, data: Dict[str, Any]) -> None:
         """保存配置"""
         await self._file.save_config(data)
-        await self._save_db("grok_settings", data)
+        if self._settings_storage:
+            await self._settings_storage.from_legacy_format(data)
 
     async def close(self) -> None:
         """关闭连接"""
@@ -408,19 +360,40 @@ class StorageManager:
             cls._instance = super().__new__(cls)
         return cls._instance
 
+    def _load_storage_config(self) -> tuple[str, str]:
+        """从配置文件加载存储配置，环境变量优先"""
+        # 环境变量优先
+        mode = os.getenv("STORAGE_MODE", "").lower()
+        url = os.getenv("DATABASE_URL", "")
+        
+        # 如果环境变量未设置，从项目根目录的 config.toml 读取
+        if not mode:
+            config_file = Path(__file__).parents[2] / "config.toml"
+            if config_file.exists():
+                try:
+                    config = toml.load(config_file)
+                    storage_config = config.get("storage", {})
+                    mode = storage_config.get("mode", "file").lower()
+                    if not url:
+                        url = storage_config.get("database_url", "")
+                except Exception as e:
+                    logger.warning(f"[Storage] 读取配置文件失败: {e}")
+                    mode = "file"
+        
+        return mode or "file", url
+
     async def init(self) -> None:
         """初始化存储"""
         if self._initialized:
             return
 
-        mode = os.getenv("STORAGE_MODE", "file").lower()
-        url = os.getenv("DATABASE_URL", "")
         data_dir = Path(__file__).parents[2] / "data"
+        mode, url = self._load_storage_config()
 
         classes = {"mysql": MysqlStorage, "redis": RedisStorage, "file": FileStorage}
 
         if mode in ("mysql", "redis") and not url:
-            raise ValueError(f"{mode.upper()}模式需要DATABASE_URL")
+            raise ValueError(f"{mode.upper()}模式需要配置 database_url")
 
         storage_class = classes.get(mode, FileStorage)
         self._storage = storage_class(url, data_dir) if mode != "file" else storage_class(data_dir)

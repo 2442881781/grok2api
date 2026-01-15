@@ -171,6 +171,32 @@ class OpenAIProvider(BaseProvider):
         except Exception as e:
             logger.warning(f"[OpenAIProvider] 记录用量失败: {e}")
     
+    async def _get_credential_by_key(self, credential_key: str) -> Optional[str]:
+        """
+        根据凭证 key 获取凭证信息
+        
+        Args:
+            credential_key: 凭证 key (API Key)
+            
+        Returns:
+            API Key 字符串，或 None 如果不存在
+        """
+        try:
+            from app.core.credential_manager import credential_manager as storage_manager
+            
+            storage = storage_manager.get_storage()
+            
+            # OpenAI 只支持 API Key 类型
+            record = await storage.get_by_key("openai", "keys", credential_key)
+            if record:
+                return credential_key
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"[OpenAIProvider] 根据 key 获取凭证失败: {e}")
+            return None
+    
     @property
     def supported_models(self) -> List[ModelInfo]:
         """
@@ -245,15 +271,18 @@ class OpenAIProvider(BaseProvider):
         """
         return self._enabled and bool(self.config.api_key)
     
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, api_key: str = None) -> Dict[str, str]:
         """
         获取请求头
+        
+        Args:
+            api_key: 可选的 API Key，如果不提供则使用配置中的
         
         Returns:
             请求头字典
         """
         headers = {
-            "Authorization": f"Bearer {self.config.api_key}",
+            "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
         }
         
@@ -367,12 +396,23 @@ class OpenAIProvider(BaseProvider):
         
         # 移除内部使用的字段
         request.pop("_provider", None)
+        specified_credential = request.pop("_credential", None)
+        
+        # 如果指定了凭证，使用指定的凭证
+        api_key = self.config.api_key
+        if specified_credential:
+            credential = await self._get_credential_by_key(specified_credential)
+            if credential:
+                api_key = credential
+                logger.debug(f"[OpenAIProvider] 使用指定凭证: {specified_credential[:10]}...")
+            else:
+                logger.warning(f"[OpenAIProvider] 指定凭证不存在: {specified_credential[:10]}..., 使用默认配置")
         
         logger.debug(f"[OpenAIProvider] 处理请求，模型: {request.get('model')}, 流式: {stream}")
         
         try:
             async with httpx.AsyncClient(**self._get_client_kwargs()) as client:
-                headers = self._get_headers()
+                headers = self._get_headers(api_key)
                 
                 if stream:
                     return self._stream_response(client, request, headers)
@@ -450,15 +490,22 @@ class OpenAIProvider(BaseProvider):
         )
         estimated_input_tokens = input_content_length // 3
         
+        # 尝试启用 include_usage 以获取真实用量 (OpenAI 兼容 API)
+        # 注意: 某些不完全兼容的 API 可能会因为这个参数报错，所以我们小心处理
+        modified_request = request.copy()
+        if "stream_options" not in modified_request:
+             modified_request["stream_options"] = {"include_usage": True}
+        
         # 跟踪输出内容长度
         output_content_length = 0
+        final_usage = None
         model = request.get("model", "openai")
         request_id = f"openai-stream-{str(uuid.uuid4())[:8]}"
         
         async with client.stream(
             "POST",
             "/chat/completions",
-            json=request,
+            json=modified_request,
             headers=headers,
         ) as response:
             if response.status_code != 200:
@@ -468,10 +515,20 @@ class OpenAIProvider(BaseProvider):
             
             async for line in response.aiter_lines():
                 if line:
-                    # 跟踪输出内容长度
+                    # 记录原始行
+                    yield line
+                    
+                    # 尝试从 delta 跟踪长度，并捕捉 usage
                     if line.startswith("data: ") and not line.endswith("[DONE]"):
                         try:
                             data = json.loads(line[6:])
+                            
+                            # 捕捉用量信息 (由 include_usage: True 触发)
+                            usage = data.get("usage")
+                            if usage:
+                                final_usage = usage
+                                continue # usage chunk 通常没有 choices
+
                             choices = data.get("choices", [])
                             if choices:
                                 delta = choices[0].get("delta", {})
@@ -480,14 +537,22 @@ class OpenAIProvider(BaseProvider):
                                     output_content_length += len(content)
                         except (json.JSONDecodeError, KeyError, IndexError):
                             pass
-                    yield line
         
-        # 流结束后记录用量（估算 token 数）
-        estimated_output_tokens = output_content_length // 3
+        # 流结束后记录用量
+        if final_usage:
+            prompt_tokens = final_usage.get("prompt_tokens", estimated_input_tokens)
+            completion_tokens = final_usage.get("completion_tokens", output_content_length // 3)
+            logger.info(f"[OpenAIProvider] Streaming usage recorded from API: prompt={prompt_tokens}, completion={completion_tokens}")
+        else:
+            # 估算
+            prompt_tokens = estimated_input_tokens
+            completion_tokens = output_content_length // 3
+            logger.info(f"[OpenAIProvider] Streaming usage recorded from estimation: prompt={prompt_tokens}, completion={completion_tokens}")
+
         await self._record_usage(
             model=model,
-            prompt_tokens=estimated_input_tokens,
-            completion_tokens=estimated_output_tokens,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
             request_id=request_id,
         )
     

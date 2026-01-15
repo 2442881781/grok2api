@@ -7,6 +7,7 @@
  * - 5.3: 支持模型选择
  * - 5.5: 支持清空对话
  * - 10.7: 处理 Provider 禁用时的模型切换
+ * - 支持选择凭证，根据凭证过滤可用模型
  */
 import { ref, computed, onMounted, nextTick, watch } from 'vue'
 import { marked } from 'marked'
@@ -18,8 +19,9 @@ import { toast } from '@/composables/useToast'
 import AppHeader from '@/components/layout/AppHeader.vue'
 import UiButton from '@/components/ui/Button.vue'
 import ModelSelector from '@/components/chat/ModelSelector.vue'
-import { Send, Trash2, Bot, User, Loader2, Image, X, AlertCircle } from 'lucide-vue-next'
+import { Send, Trash2, Bot, User, Loader2, Image, X, AlertCircle, Key } from 'lucide-vue-next'
 import type { ModelInfo } from '@/types'
+import { getSimpleCredentials, type SimpleCredential } from '@/api/credentials'
 
 // 配置 marked
 marked.setOptions({
@@ -50,6 +52,8 @@ const {
 const inputMessage = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
 const streamEnabled = ref(true)
+const apiFormat = ref<'openai' | 'gemini'>('openai') // API 格式
+const autoExecuteTools = ref(false) // 自动执行工具
 const customApiKey = ref('')
 
 // 状态信息
@@ -62,6 +66,11 @@ const startTime = ref<number | null>(null)
 const uploadedImages = ref<Array<{ name: string; base64: string; type: string }>>([])
 const fileInput = ref<HTMLInputElement | null>(null)
 const isDragging = ref(false)
+
+// 凭证选择
+const credentials = ref<SimpleCredential[]>([])
+const selectedCredential = ref<string>('')  // 选中的凭证值
+const credentialsLoading = ref(false)
 
 // 是否是视频模型
 const isVideoModel = computed(() => {
@@ -77,9 +86,27 @@ const isImageModel = computed(() => {
 // 默认 API Key（从 settings 获取）
 const defaultApiKey = computed(() => settingsStore.grok?.api_key || '')
 
+// 当前选中的凭证信息
+const currentCredential = computed(() => {
+  if (!selectedCredential.value) return null
+  return credentials.value.find(c => c.credential === selectedCredential.value) || null
+})
+
+// 根据选中凭证过滤模型列表
+const filteredModels = computed(() => {
+  if (!currentCredential.value) {
+    // 未选择凭证，返回所有模型
+    return availableModels.value
+  }
+  
+  // 根据凭证的 provider 过滤模型
+  const provider = currentCredential.value.provider
+  return availableModels.value.filter(m => m.provider === provider)
+})
+
 // 转换模型列表为 ModelSelector 需要的格式
 const modelSelectorItems = computed(() => {
-  return availableModels.value.map(m => ({
+  return filteredModels.value.map(m => ({
     id: m.id,
     name: m.name,
     provider: m.provider,
@@ -112,8 +139,48 @@ onMounted(async () => {
   if (apiKey) {
     customApiKey.value = apiKey
   }
-  // 然后获取模型列表，传入 API Key
+  // 获取模型列表
   await chatStore.fetchModels(apiKey)
+  // 获取凭证列表
+  await fetchCredentials()
+})
+
+// 获取凭证列表
+async function fetchCredentials() {
+  credentialsLoading.value = true
+  try {
+    credentials.value = await getSimpleCredentials()
+  } catch (error) {
+    console.error('Failed to fetch credentials:', error)
+  } finally {
+    credentialsLoading.value = false
+  }
+}
+
+// 监听凭证变化，自动调整模型选择
+watch(selectedCredential, (newValue) => {
+  if (newValue) {
+    const cred = credentials.value.find(c => c.credential === newValue)
+    if (cred) {
+      // Vertex 凭证必须使用 OpenAI 格式
+      if (cred.provider === 'vertex-gemini' && apiFormat.value !== 'openai') {
+        apiFormat.value = 'openai'
+        toast.info('Vertex 凭证已自动切换为 OpenAI 兼容格式')
+      }
+
+      // 检查当前模型是否属于该凭证的 provider
+      const currentModelProvider = currentModel.value?.provider
+      if (currentModelProvider !== cred.provider) {
+        // 当前模型不属于该 provider，自动选择该 provider 的默认模型
+        const providerModels = availableModels.value.filter(m => m.provider === cred.provider)
+        if (providerModels.length > 0) {
+          const defaultModel = providerModels.find(m => m.is_default) || providerModels[0]
+          chatStore.setModel(defaultModel.id)
+          toast.info(`已切换到 ${defaultModel.name}`)
+        }
+      }
+    }
+  }
 })
 
 // 滚动到底部
@@ -162,17 +229,24 @@ async function handleSend() {
   status.value = '发送中...'
   startTime.value = Date.now()
   
+  // 准备图片数据
+  const images = uploadedImages.value.length > 0 
+    ? uploadedImages.value.map(img => ({ base64: img.base64, type: img.type }))
+    : undefined
+  
+  // 清空图片（发送前清空，避免重复发送）
+  const imagesToSend = images
+  uploadedImages.value = []
+  
   try {
-    // 使用自定义 API Key（如果有输入的话）
+    // API Key 用于认证，凭证用于指定使用哪个凭证调用服务
     const apiKey = customApiKey.value.trim() || undefined
-    await chatStore.sendMessage(content, apiKey)
+    const credential = selectedCredential.value || undefined
+    await chatStore.sendMessage(content, apiKey, credential, imagesToSend, apiFormat.value, autoExecuteTools.value)
     
     const elapsed = Date.now() - (startTime.value || Date.now())
     duration.value = `${(elapsed / 1000).toFixed(2)}s`
     status.value = '完成'
-    
-    // 清空图片
-    uploadedImages.value = []
   } catch (error) {
     status.value = '失败'
     toast.error('发送消息失败，请重试')
@@ -191,8 +265,9 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
-// 清空对话
+// 清空对话（同时清除本地缓存）
 function handleClear() {
+  localStorage.removeItem('chat-store')
   chatStore.clearMessages()
   status.value = '就绪'
   duration.value = '-'
@@ -275,6 +350,17 @@ async function reloadModels() {
     toast.success('模型列表已刷新')
   }
 }
+
+// 处理凭证选择变化
+function handleCredentialChange(event: Event) {
+  const target = event.target as HTMLSelectElement
+  selectedCredential.value = target.value
+}
+
+// 清除凭证选择
+function clearCredentialSelection() {
+  selectedCredential.value = ''
+}
 </script>
 
 <template>
@@ -289,6 +375,60 @@ async function reloadModels() {
       <div class="rounded-lg border border-border bg-background p-4">
         <h3 class="text-sm font-semibold mb-4">请求配置</h3>
         <div class="space-y-4">
+          <!-- 凭证选择器 -->
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="text-sm font-medium text-muted-foreground flex items-center gap-1">
+                <Key class="h-3 w-3" />
+                凭证
+              </label>
+              <button
+                v-if="selectedCredential"
+                class="text-xs text-muted-foreground hover:text-foreground"
+                @click="clearCredentialSelection"
+              >
+                清除
+              </button>
+            </div>
+            
+            <!-- 加载状态 -->
+            <div v-if="credentialsLoading" class="flex items-center gap-2 text-sm text-muted-foreground">
+              <Loader2 class="h-4 w-4 animate-spin" />
+              加载凭证...
+            </div>
+            
+            <!-- 凭证选择器 -->
+            <select
+              v-else
+              :value="selectedCredential"
+              @change="handleCredentialChange"
+              class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              :disabled="loading"
+            >
+              <option value="">不指定凭证 (自动负载均衡)</option>
+              <optgroup 
+                v-for="provider in [...new Set(credentials.map(c => c.provider))]" 
+                :key="provider"
+                :label="provider.toUpperCase()"
+              >
+                <option 
+                  v-for="cred in credentials.filter(c => c.provider === provider)" 
+                  :key="cred.credential"
+                  :value="cred.credential"
+                >
+                  {{ cred.account || cred.credential_masked }} ({{ cred.credential_type }})
+                </option>
+              </optgroup>
+            </select>
+            
+            <!-- 当前凭证信息 -->
+            <div v-if="currentCredential" class="text-xs text-muted-foreground">
+              <span class="text-primary">{{ currentCredential.provider.toUpperCase() }}</span>
+              <span> · {{ currentCredential.credential_type }}</span>
+              <span> · {{ currentCredential.status }}</span>
+            </div>
+          </div>
+
           <!-- 模型选择器 -->
           <div class="space-y-2">
             <div class="flex items-center justify-between">
@@ -328,6 +468,10 @@ async function reloadModels() {
               <span>{{ currentModel.provider_display }}</span>
               <span v-if="currentModel.max_tokens"> · 最大 {{ currentModel.max_tokens }} tokens</span>
             </div>
+            <!-- 凭证过滤提示 -->
+            <div v-if="currentCredential && filteredModels.length < availableModels.length" class="text-xs text-amber-500">
+              已根据凭证过滤，显示 {{ filteredModels.length }}/{{ availableModels.length }} 个模型
+            </div>
           </div>
           
           <div class="space-y-2">
@@ -340,6 +484,32 @@ async function reloadModels() {
               <option :value="false">否</option>
             </select>
           </div>
+
+          <!-- API 格式选择 -->
+          <div class="space-y-2">
+            <label class="text-sm font-medium text-muted-foreground">API 格式</label>
+            <select
+              v-model="apiFormat"
+              class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+            >
+              <option value="openai">OpenAI 兼容 (默认)</option>
+              <option value="gemini">Gemini 原生 (Google SDK)</option>
+            </select>
+          </div>
+
+          <!-- 自动执行工具 (仅 Gemini) -->
+          <div v-if="apiFormat === 'gemini'" class="space-y-2">
+            <label class="flex items-center space-x-2 cursor-pointer">
+              <input 
+                type="checkbox" 
+                v-model="autoExecuteTools"
+                class="rounded border-input text-primary focus:ring-primary h-4 w-4"
+              />
+              <span class="text-sm font-medium text-muted-foreground">自动执行插件 (绘图等)</span>
+            </label>
+            <p class="text-xs text-muted-foreground">开启后模型可调用 Imagen 进行绘画</p>
+          </div>
+
           <div class="space-y-2">
             <label class="text-sm font-medium text-muted-foreground">API Key (可选)</label>
             <input

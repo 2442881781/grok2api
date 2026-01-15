@@ -1,10 +1,12 @@
 """
-Grok Token 管理器 - 基于通用 TokenManager 的 Grok 特定实现
+Grok Token 管理器 - Grok 特定的业务逻辑
 
-保持向后兼容性，同时使用新的多 Provider Token 管理架构。
+基于统一的 CredentialManager，添加 Grok 特定功能：
+- Token 选择策略
+- 限流检查
+- Statsig 集成
 """
 
-import time
 import asyncio
 from typing import Dict, Any, Optional, Tuple
 from curl_cffi.requests import AsyncSession
@@ -14,8 +16,8 @@ from app.core.exception import GrokApiException
 from app.core.logger import logger
 from app.core.config import setting
 from app.services.grok.statsig import get_dynamic_headers
-from app.services.token.manager import (
-    TokenManager, 
+from app.services.token.manager_v2 import (
+    credential_manager,
     TokenType as GenericTokenType,
     TokenStatus,
     MAX_FAILURES
@@ -29,7 +31,7 @@ BROWSER = "chrome133a"
 TOKEN_INVALID = 401
 STATSIG_INVALID = 403
 
-# Token 类型映射
+# Token 类型映射: Grok 类型 -> 通用类型
 TOKEN_TYPE_MAP = {
     TokenType.NORMAL: GenericTokenType.SSO_NORMAL,
     TokenType.SUPER: GenericTokenType.SSO_SUPER,
@@ -38,13 +40,12 @@ TOKEN_TYPE_MAP = {
 
 class GrokTokenManager:
     """
-    Grok Token 管理器 - 封装通用 TokenManager 的 Grok 特定逻辑
+    Grok Token 管理器
     
-    保持与旧 API 的兼容性，同时使用新的多 Provider 架构。
+    封装 Grok 特定的业务逻辑，底层使用统一的 CredentialManager。
     """
     
     _instance: Optional['GrokTokenManager'] = None
-    _lock = asyncio.Lock()
 
     def __new__(cls) -> 'GrokTokenManager':
         if cls._instance is None:
@@ -55,50 +56,18 @@ class GrokTokenManager:
         if hasattr(self, '_initialized'):
             return
         
-        self._token_manager = TokenManager()
         self._initialized = True
+        self._rate_limits_unsupported_logged = False
         logger.debug("[GrokToken] 初始化完成")
 
     @property
     def token_data(self) -> Dict[str, Any]:
-        """获取 Grok Token 数据（兼容旧 API）"""
-        if self._token_manager.token_data is None:
-            return {TokenType.NORMAL.value: {}, TokenType.SUPER.value: {}}
-        
-        grok_data = self._token_manager.token_data.get("grok", {})
+        """获取 Grok Token 数据"""
+        data = credential_manager.get_tokens_by_provider_sync("grok")
         return {
-            TokenType.NORMAL.value: grok_data.get(GenericTokenType.SSO_NORMAL.value, {}),
-            TokenType.SUPER.value: grok_data.get(GenericTokenType.SSO_SUPER.value, {}),
+            TokenType.NORMAL.value: data.get(GenericTokenType.SSO_NORMAL.value, {}),
+            TokenType.SUPER.value: data.get(GenericTokenType.SSO_SUPER.value, {}),
         }
-
-    @property
-    def token_file(self):
-        """获取 Token 文件路径"""
-        return self._token_manager.token_file
-
-    def set_storage(self, storage) -> None:
-        """设置存储实例"""
-        self._token_manager.set_storage(storage)
-
-    async def _load_data(self) -> None:
-        """加载数据"""
-        await self._token_manager._load_data()
-
-    async def _save_data(self) -> None:
-        """保存数据"""
-        await self._token_manager._save_data()
-
-    def _mark_dirty(self) -> None:
-        """标记数据需要保存"""
-        self._token_manager._mark_dirty()
-
-    async def start_batch_save(self) -> None:
-        """启动批量保存任务"""
-        await self._token_manager.start_batch_save()
-
-    async def shutdown(self) -> None:
-        """关闭"""
-        await self._token_manager.shutdown()
 
     @staticmethod
     def _extract_sso(auth_token: str) -> Optional[str]:
@@ -115,79 +84,96 @@ class GrokTokenManager:
                 return token_type, self.token_data[token_type][sso]
         return None, None
 
+    # ==================== CRUD 方法（委托给 CredentialManager）====================
+
     async def add_token(self, tokens: list[str], token_type: TokenType) -> None:
         """添加 Token"""
         if not tokens:
             return
-        
         generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
-        count = await self._token_manager.add_token("grok", generic_type, tokens)
-        
-        # 为 Grok Token 添加特定字段
-        grok_data = self._token_manager.token_data.get("grok", {})
-        type_data = grok_data.get(generic_type.value, {})
-        
-        for token in tokens:
-            token = token.strip()
-            if token and token in type_data:
-                type_data[token]["remainingQueries"] = -1
-                type_data[token]["heavyremainingQueries"] = -1
-        
-        self._mark_dirty()
-        logger.info(f"[GrokToken] 添加 {count} 个 {token_type.value} Token")
+        await credential_manager.add_token("grok", generic_type, tokens)
 
     async def delete_token(self, tokens: list[str], token_type: TokenType) -> None:
         """删除 Token"""
         if not tokens:
             return
-        
         generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
-        count = await self._token_manager.delete_token("grok", generic_type, tokens)
-        logger.info(f"[GrokToken] 删除 {count} 个 {token_type.value} Token")
+        await credential_manager.delete_token("grok", generic_type, tokens)
 
     async def update_token_tags(
         self, token: str, token_type: TokenType, tags: list[str]
     ) -> None:
         """更新 Token 标签"""
         generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
-        await self._token_manager.update_token_tags("grok", generic_type, token, tags)
+        await credential_manager.update_token_tags("grok", generic_type, token, tags)
 
     async def update_token_note(
         self, token: str, token_type: TokenType, note: str
     ) -> None:
         """更新 Token 备注"""
         generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
-        await self._token_manager.update_token_note("grok", generic_type, token, note)
+        await credential_manager.update_token_note("grok", generic_type, token, note)
+
+    async def update_token_account(
+        self, token: str, token_type: TokenType, account: str
+    ) -> None:
+        """更新 Token 账号"""
+        generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
+        await credential_manager.update_token_account("grok", generic_type, token, account)
 
     async def update_token_value(
         self, old_token: str, new_token: str, token_type: TokenType
     ) -> None:
         """更新 Token 值"""
         generic_type = TOKEN_TYPE_MAP.get(token_type, GenericTokenType.SSO_NORMAL)
-        await self._token_manager.update_token_value("grok", generic_type, old_token, new_token)
+        await credential_manager.update_token_value("grok", generic_type, old_token, new_token)
 
     def get_tokens(self) -> Dict[str, Any]:
         """获取所有 Token"""
         return self.token_data.copy()
 
-    def _reload_if_needed(self) -> None:
-        """重新加载数据"""
-        self._token_manager._reload_if_needed()
+    # ==================== Grok 特定方法 ====================
+
+    async def get_token_async(self, model: str) -> str:
+        """获取 Token（格式化为 Cookie）- 异步版本"""
+        jwt = await self.select_token_async(model)
+        return f"sso-rw={jwt};sso={jwt}"
 
     def get_token(self, model: str) -> str:
-        """获取 Token"""
+        """获取 Token（格式化为 Cookie）- 同步版本（仅用于文件存储）"""
         jwt = self.select_token(model)
         return f"sso-rw={jwt};sso={jwt}"
 
-    def select_token(self, model: str) -> str:
-        """选择最优 Token（多进程安全）"""
-        self._reload_if_needed()
+    async def select_token_async(self, model: str) -> str:
+        """
+        选择最优 Token（使用 Round Robin 负载均衡）- 异步版本
         
-        def select_best(
+        优先选择剩余查询次数多的 Token，同时使用 Round Robin 均匀分配请求。
+        """
+        # 异步获取 token 数据
+        data = await credential_manager.get_tokens_by_provider("grok")
+        token_data = {
+            TokenType.NORMAL.value: data.get(GenericTokenType.SSO_NORMAL.value, {}),
+            TokenType.SUPER.value: data.get(GenericTokenType.SSO_SUPER.value, {}),
+        }
+        
+        return self._select_token_from_data(model, token_data)
+
+    def select_token(self, model: str) -> str:
+        """
+        选择最优 Token（使用 Round Robin 负载均衡）- 同步版本（仅用于文件存储）
+        """
+        return self._select_token_from_data(model, self.token_data)
+
+    def _select_token_from_data(self, model: str, token_data: Dict[str, Any]) -> str:
+        """
+        从给定的 token 数据中选择最优 Token
+        """
+        def get_available_tokens(
             tokens: Dict[str, Any], field: str
-        ) -> Tuple[Optional[str], Optional[int]]:
-            """选择最佳 Token"""
-            unused, used = [], []
+        ) -> list[Tuple[str, int]]:
+            """获取所有可用 Token 及其剩余次数"""
+            available = []
 
             for key, data in tokens.items():
                 if data.get("status") == "expired":
@@ -200,35 +186,26 @@ class GrokTokenManager:
                 if remaining == 0:
                     continue
 
-                if remaining == -1:
-                    unused.append(key)
-                elif remaining > 0:
-                    used.append((key, remaining))
+                # -1 表示未使用，视为无限次数
+                available.append((key, remaining if remaining > 0 else 999999))
 
-            if unused:
-                return unused[0], -1
-            if used:
-                used.sort(key=lambda x: x[1], reverse=True)
-                return used[0][0], used[0][1]
-            return None, None
+            return available
 
         snapshot = {
-            TokenType.NORMAL.value: self.token_data[TokenType.NORMAL.value].copy(),
-            TokenType.SUPER.value: self.token_data[TokenType.SUPER.value].copy()
+            TokenType.NORMAL.value: token_data.get(TokenType.NORMAL.value, {}).copy(),
+            TokenType.SUPER.value: token_data.get(TokenType.SUPER.value, {}).copy()
         }
 
         if model == "grok-4-heavy":
             field = "heavyremainingQueries"
-            token_key, remaining = select_best(snapshot[TokenType.SUPER.value], field)
+            available = get_available_tokens(snapshot[TokenType.SUPER.value], field)
         else:
             field = "remainingQueries"
-            token_key, remaining = select_best(snapshot[TokenType.NORMAL.value], field)
-            if token_key is None:
-                token_key, remaining = select_best(
-                    snapshot[TokenType.SUPER.value], field
-                )
+            available = get_available_tokens(snapshot[TokenType.NORMAL.value], field)
+            if not available:
+                available = get_available_tokens(snapshot[TokenType.SUPER.value], field)
 
-        if token_key is None:
+        if not available:
             raise GrokApiException(
                 f"没有可用 Token: {model}",
                 "NO_AVAILABLE_TOKEN",
@@ -239,8 +216,13 @@ class GrokTokenManager:
                 }
             )
 
-        status = "未使用" if remaining == -1 else f"剩余{remaining}次"
-        logger.debug(f"[GrokToken] 分配 Token: {model} ({status})")
+        # 使用 Round Robin 从可用 Token 中选择
+        index = credential_manager._round_robin_index.get("grok", 0) % len(available)
+        credential_manager._round_robin_index["grok"] = (index + 1) % len(available)
+        
+        token_key, remaining = available[index]
+        status = "未使用" if remaining >= 999999 else f"剩余{remaining}次"
+        logger.debug(f"[GrokToken] Round Robin 分配 Token [{index + 1}/{len(available)}]: {model} ({status})")
         return token_key
 
     async def check_limits(
@@ -364,6 +346,15 @@ class GrokTokenManager:
                                     )
                             
                             return data
+                        elif response.status_code in (404, 405):
+                            # 速率限制接口并非稳定公开接口，可能随 Grok 变更而返回 404/405。
+                            # 该接口不可用不应影响正常对话，也不应计入 Token 失败次数。
+                            if not self._rate_limits_unsupported_logged:
+                                logger.info(
+                                    f"[GrokToken] 速率限制接口不可用(status:{response.status_code})，跳过限制更新"
+                                )
+                                self._rate_limits_unsupported_logged = True
+                            return {"unsupported": True, "status": response.status_code}
                         else:
                             logger.warning(
                                 f"[GrokToken] 获取限制失败: {response.status_code}"
@@ -386,24 +377,27 @@ class GrokTokenManager:
     ) -> None:
         """更新限制"""
         try:
-            for token_type in [TokenType.NORMAL.value, TokenType.SUPER.value]:
-                if sso in self.token_data[token_type]:
-                    grok_data = self._token_manager.token_data.get("grok", {})
-                    generic_type = (
-                        GenericTokenType.SSO_NORMAL.value 
-                        if token_type == TokenType.NORMAL.value 
-                        else GenericTokenType.SSO_SUPER.value
-                    )
-                    
-                    if generic_type in grok_data and sso in grok_data[generic_type]:
-                        if normal is not None:
-                            grok_data[generic_type][sso]["remainingQueries"] = normal
-                        if heavy is not None:
-                            grok_data[generic_type][sso]["heavyremainingQueries"] = heavy
-                        self._mark_dirty()
-                        logger.info(f"[GrokToken] 更新限制: {sso[:10]}...")
-                        return
-            logger.warning(f"[GrokToken] 未找到: {sso[:10]}...")
+            storage = credential_manager._ensure_storage()
+            
+            # 查找 token 类型
+            token_type, _ = self._find_token(sso)
+            if not token_type:
+                logger.warning(f"[GrokToken] 未找到: {sso[:10]}...")
+                return
+            
+            # 映射到通用类型
+            generic_type = (
+                GenericTokenType.SSO_NORMAL.value 
+                if token_type == TokenType.NORMAL.value 
+                else GenericTokenType.SSO_SUPER.value
+            )
+            
+            # 更新查询次数
+            remaining = normal if normal is not None else -1
+            heavy_remaining = heavy if heavy is not None else -1
+            await storage.update_queries("grok", generic_type, sso, remaining, heavy_remaining)
+            
+            logger.info(f"[GrokToken] 更新限制: {sso[:10]}...")
         except Exception as e:
             logger.error(f"[GrokToken] 更新限制错误: {e}")
 
@@ -420,7 +414,7 @@ class GrokTokenManager:
             if not sso:
                 return
 
-            await self._token_manager.record_failure("grok", sso, status, msg)
+            await credential_manager.record_failure("grok", sso, status, msg)
 
         except Exception as e:
             logger.error(f"[GrokToken] 记录失败错误: {e}")
@@ -432,7 +426,7 @@ class GrokTokenManager:
             if not sso:
                 return
 
-            await self._token_manager.reset_failure("grok", sso)
+            await credential_manager.reset_failure("grok", sso)
 
         except Exception as e:
             logger.error(f"[GrokToken] 重置失败错误: {e}")

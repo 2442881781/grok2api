@@ -10,8 +10,29 @@ import type {
   UsageSummary,
   UsageRecord,
   UsageFilters,
-  UsagePagination
+  UsagePagination,
+  ProviderName
 } from '@/types'
+import { getActiveProviderKeys, isProviderSupported } from '@/utils/providerConfig'
+
+/** 模型前缀到供应商的映射 */
+const MODEL_PREFIX_TO_PROVIDER: Record<string, ProviderName> = {
+  'grok': 'grok',
+  'openai': 'openai',
+  'gpt': 'openai',
+  'claude': 'claude',
+  'gemini': 'gemini',
+  'kiro': 'kiro',
+  'vertex': 'vertex-gemini',
+  'vertex-gemini': 'vertex-gemini'
+}
+
+/**
+ * 获取今天的日期字符串 (YYYY-MM-DD)
+ */
+function getTodayString(): string {
+  return new Date().toISOString().split('T')[0]
+}
 
 export const useUsageStore = defineStore('usage', () => {
   // State
@@ -20,9 +41,11 @@ export const useUsageStore = defineStore('usage', () => {
   const total = ref(0)
   const loading = ref(false)
   const lastRefresh = ref<Date | null>(null)
+  // 默认查询当天数据
+  const today = getTodayString()
   const filters = ref<UsageFilters>({
-    startDate: null,
-    endDate: null,
+    startDate: today,
+    endDate: today,
     model: null,
     provider: null
   })
@@ -41,18 +64,26 @@ export const useUsageStore = defineStore('usage', () => {
   })
 
   /**
-   * 获取所有可用的供应商列表（从模型名称中提取）
+   * 获取所有可用的供应商列表（从模型名称中提取并映射到标准 ProviderName）
    */
-  const availableProviders = computed(() => {
+  const availableProviders = computed<ProviderName[]>(() => {
     if (!summary.value?.by_model) return []
-    const providers = new Set<string>()
+    const providers = new Set<ProviderName>()
+    const activeProviderKeys = getActiveProviderKeys()
     Object.keys(summary.value.by_model).forEach(model => {
-      const provider = model.split('/')[0]
-      if (provider) {
-        providers.add(provider)
+      const prefix = model.split('/')[0]?.toLowerCase()
+      if (prefix) {
+        // 尝试映射到标准供应商名称
+        const mappedProvider = MODEL_PREFIX_TO_PROVIDER[prefix]
+        if (mappedProvider && isProviderSupported(mappedProvider)) {
+          providers.add(mappedProvider)
+        } else if (isProviderSupported(prefix)) {
+          providers.add(prefix as ProviderName)
+        }
       }
     })
-    return Array.from(providers).sort()
+    // 按照配置的顺序返回
+    return activeProviderKeys.filter(p => providers.has(p))
   })
 
   /**
@@ -79,6 +110,28 @@ export const useUsageStore = defineStore('usage', () => {
         tokens: stats.total_tokens
       }))
       .sort((a, b) => b.tokens - a.tokens)
+  })
+
+  /**
+   * 获取24小时用量数据（用于当日趋势图）
+   */
+  const hourlyUsageData = computed(() => {
+    // 初始化24小时数据（0-23点）
+    const hourlyData = Array.from({ length: 24 }, (_, i) => ({
+      hour: i,
+      tokens: 0
+    }))
+
+    if (summary.value?.by_hour) {
+      Object.entries(summary.value.by_hour).forEach(([hourStr, stats]) => {
+        const hour = parseInt(hourStr, 10)
+        if (hour >= 0 && hour < 24) {
+          hourlyData[hour].tokens = stats.total_tokens
+        }
+      })
+    }
+
+    return hourlyData
   })
 
   /**
@@ -178,12 +231,13 @@ export const useUsageStore = defineStore('usage', () => {
   }
 
   /**
-   * 重置筛选条件
+   * 重置筛选条件（重置为当天）
    */
   function resetFilters(): void {
+    const todayStr = getTodayString()
     filters.value = {
-      startDate: null,
-      endDate: null,
+      startDate: todayStr,
+      endDate: todayStr,
       model: null,
       provider: null
     }
@@ -209,14 +263,15 @@ export const useUsageStore = defineStore('usage', () => {
    * 重置状态
    */
   function reset(): void {
+    const todayStr = getTodayString()
     summary.value = null
     records.value = []
     total.value = 0
     loading.value = false
     lastRefresh.value = null
     filters.value = {
-      startDate: null,
-      endDate: null,
+      startDate: todayStr,
+      endDate: todayStr,
       model: null,
       provider: null
     }
@@ -240,6 +295,7 @@ export const useUsageStore = defineStore('usage', () => {
     availableProviders,
     dailyUsageData,
     modelUsageData,
+    hourlyUsageData,
     hasData,
     totalPages,
     // Actions

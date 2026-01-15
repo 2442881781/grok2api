@@ -23,12 +23,12 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    redirect: '/tokens'
+    redirect: '/credentials'
   },
   {
-    path: '/tokens',
-    name: 'tokens',
-    component: { template: '<div>Tokens</div>' },
+    path: '/credentials',
+    name: 'credentials',
+    component: { template: '<div>Credentials</div>' },
     meta: { requiresAuth: true }
   },
   {
@@ -46,7 +46,7 @@ const routes: RouteRecordRaw[] = [
 ]
 
 // Protected routes that require authentication
-const protectedRoutes = ['/tokens', '/settings', '/chat']
+const protectedRoutes = ['/credentials', '/settings', '/chat']
 
 // Create router with auth guard
 function createTestRouter() {
@@ -61,7 +61,7 @@ function createTestRouter() {
     if (to.meta.requiresAuth && !authStore.isAuthenticated) {
       next('/login')
     } else if (to.path === '/login' && authStore.isAuthenticated) {
-      next('/tokens')
+      next('/credentials')
     } else {
       next()
     }
@@ -140,9 +140,9 @@ describe('Property 1: Authentication Guard Routing', () => {
   })
 
   /**
-   * Property: Authenticated users visiting login should be redirected to tokens
+   * Property: Authenticated users visiting login should be redirected to credentials
    */
-  it('should redirect authenticated users from login to tokens', async () => {
+  it('should redirect authenticated users from login to credentials', async () => {
     await fc.assert(
       fc.asyncProperty(
         // Generate a valid token
@@ -158,8 +158,8 @@ describe('Property 1: Authentication Guard Routing', () => {
           await router.push('/login')
           await router.isReady()
 
-          // Should be redirected to tokens
-          expect(router.currentRoute.value.path).toBe('/tokens')
+          // Should be redirected to credentials
+          expect(router.currentRoute.value.path).toBe('/credentials')
 
           return true
         }

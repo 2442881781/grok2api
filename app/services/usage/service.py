@@ -8,11 +8,14 @@ from datetime import datetime
 from typing import Optional, Tuple, List
 
 from app.core.logger import logger
+from app.core.context import get_current_api_key_name
 from app.models.usage_models import (
     UsageRecord,
     UsageSummary,
     ModelUsageSummary,
     DateUsageSummary,
+    HourlyUsageSummary,
+    ApiKeyUsageSummary,
 )
 from app.services.usage.storage import UsageStorage, get_usage_storage
 
@@ -44,6 +47,7 @@ class UsageStatisticsService:
         prompt_tokens: int,
         completion_tokens: int,
         request_id: Optional[str] = None,
+        api_key_name: Optional[str] = None,
     ) -> None:
         """记录一次 API 调用的用量
         
@@ -52,6 +56,7 @@ class UsageStatisticsService:
             prompt_tokens: 输入 token 数
             completion_tokens: 输出 token 数
             request_id: 请求 ID（可选）
+            api_key_name: 使用的 API Key 名称（可选）
             
         Note:
             记录失败时仅记录日志，不影响调用方
@@ -62,6 +67,10 @@ class UsageStatisticsService:
             completion_tokens = max(0, completion_tokens)
             total_tokens = prompt_tokens + completion_tokens
 
+            # 如果未提供 api_key_name，尝试从请求上下文获取
+            if api_key_name is None:
+                api_key_name = get_current_api_key_name()
+
             record = UsageRecord(
                 id=str(uuid.uuid4()),
                 timestamp=datetime.now(),
@@ -70,6 +79,7 @@ class UsageStatisticsService:
                 completion_tokens=completion_tokens,
                 total_tokens=total_tokens,
                 request_id=request_id,
+                api_key_name=api_key_name,
             )
 
             storage = await self._get_storage()
@@ -78,7 +88,7 @@ class UsageStatisticsService:
             logger.debug(
                 f"[UsageService] 记录用量: model={model}, "
                 f"prompt={prompt_tokens}, completion={completion_tokens}, "
-                f"total={total_tokens}"
+                f"total={total_tokens}, api_key={api_key_name}"
             )
         except Exception as e:
             # 记录失败不影响 API 响应 (Requirements 1.5)
@@ -117,6 +127,8 @@ class UsageStatisticsService:
         total_requests = len(records)
         by_model: dict[str, ModelUsageSummary] = {}
         by_date: dict[str, DateUsageSummary] = {}
+        by_hour: dict[int, HourlyUsageSummary] = {}
+        by_api_key: dict[str, ApiKeyUsageSummary] = {}
 
         for record in records:
             # 累加总计
@@ -161,6 +173,44 @@ class UsageStatisticsService:
                 request_count=date_summary.request_count + 1,
             )
 
+            # 按小时分组
+            hour_key = record.timestamp.hour
+            if hour_key not in by_hour:
+                by_hour[hour_key] = HourlyUsageSummary(
+                    hour=hour_key,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    request_count=0,
+                )
+            hour_summary = by_hour[hour_key]
+            by_hour[hour_key] = HourlyUsageSummary(
+                hour=hour_key,
+                prompt_tokens=hour_summary.prompt_tokens + record.prompt_tokens,
+                completion_tokens=hour_summary.completion_tokens + record.completion_tokens,
+                total_tokens=hour_summary.total_tokens + record.total_tokens,
+                request_count=hour_summary.request_count + 1,
+            )
+
+            # 按 API Key 分组
+            api_key_name = record.api_key_name or "unknown"
+            if api_key_name not in by_api_key:
+                by_api_key[api_key_name] = ApiKeyUsageSummary(
+                    api_key_name=api_key_name,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    total_tokens=0,
+                    request_count=0,
+                )
+            api_key_summary = by_api_key[api_key_name]
+            by_api_key[api_key_name] = ApiKeyUsageSummary(
+                api_key_name=api_key_name,
+                prompt_tokens=api_key_summary.prompt_tokens + record.prompt_tokens,
+                completion_tokens=api_key_summary.completion_tokens + record.completion_tokens,
+                total_tokens=api_key_summary.total_tokens + record.total_tokens,
+                request_count=api_key_summary.request_count + 1,
+            )
+
         return UsageSummary(
             total_prompt_tokens=total_prompt_tokens,
             total_completion_tokens=total_completion_tokens,
@@ -168,6 +218,8 @@ class UsageStatisticsService:
             total_requests=total_requests,
             by_model=by_model,
             by_date=by_date,
+            by_hour=by_hour,
+            by_api_key=by_api_key,
         )
 
     async def get_records(

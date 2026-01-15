@@ -34,7 +34,7 @@ export async function getProviderConfig(name: string): Promise<ProviderConfigDet
  * Requirements: 9.5
  */
 export async function updateProviderConfig(
-  name: string, 
+  name: string,
   config: Record<string, unknown>
 ): Promise<void> {
   await api.put(`/api/providers/${name}/config`, { config })
@@ -46,4 +46,24 @@ export async function updateProviderConfig(
  */
 export async function toggleProvider(name: string, enabled: boolean): Promise<void> {
   await api.post(`/api/providers/${name}/toggle`, { enabled })
+}
+
+// ===== 供应商配置管理 API =====
+
+export interface ProviderConfig {
+  provider_key: string
+  display_name: string
+  description?: string
+  icon?: string
+  status: string
+  sort_order: number
+}
+
+/**
+ * 获取所有可用的供应商配置
+ */
+export async function getProviderConfigs(status?: string): Promise<ProviderConfig[]> {
+  const params = status ? { status } : {}
+  const response = await api.get<ProviderConfig[]>('/api/admin/providers-config/', { params })
+  return response.data
 }

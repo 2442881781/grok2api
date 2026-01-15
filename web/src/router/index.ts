@@ -15,12 +15,24 @@ const routes: RouteRecordRaw[] = [
   },
   {
     path: '/',
-    redirect: '/tokens'
+    redirect: '/credentials'
   },
   {
-    path: '/tokens',
-    name: 'tokens',
-    component: () => import('@/views/TokensView.vue'),
+    path: '/credentials',
+    name: 'credentials',
+    component: () => import('@/views/CredentialsView.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/apikeys',
+    name: 'apikeys',
+    component: () => import('@/views/ApiKeysView.vue'),
+    meta: { requiresAuth: true }
+  },
+  {
+    path: '/models',
+    name: 'models',
+    component: () => import('@/views/ModelsView.vue'),
     meta: { requiresAuth: true }
   },
   {
@@ -41,10 +53,20 @@ const routes: RouteRecordRaw[] = [
     component: () => import('@/views/UsageView.vue'),
     meta: { requiresAuth: true }
   },
+  {
+    path: '/docs',
+    name: 'docs',
+    component: () => import('@/views/DocsView.vue'),
+    meta: { requiresAuth: false }
+  },
   // 兼容旧链接
   {
     path: '/manage',
-    redirect: '/tokens'
+    redirect: '/credentials'
+  },
+  {
+    path: '/tokens',
+    redirect: '/credentials'
   }
 ]
 

@@ -33,7 +33,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', name: 'login', component: { template: '<div>Login</div>' } },
-    { path: '/tokens', name: 'tokens', component: { template: '<div>Tokens</div>' } }
+    { path: '/credentials', name: 'credentials', component: { template: '<div>Credentials</div>' } }
   ]
 })
 
@@ -141,7 +141,7 @@ describe('LoginView', () => {
       expect(loginSpy).toHaveBeenCalledWith('admin', 'password123')
     })
 
-    it('should redirect to /tokens on successful login', async () => {
+    it('should redirect to /credentials on successful login', async () => {
       const wrapper = mountLoginView()
       const authStore = useAuthStore()
       const routerPushSpy = vi.spyOn(router, 'push')
@@ -158,7 +158,7 @@ describe('LoginView', () => {
       await wrapper.find('form').trigger('submit')
       await flushPromises()
 
-      expect(routerPushSpy).toHaveBeenCalledWith('/tokens')
+      expect(routerPushSpy).toHaveBeenCalledWith('/credentials')
     })
   })
 

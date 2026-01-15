@@ -208,6 +208,7 @@ onMounted(async () => {
         <!-- 图表 -->
         <UsageChart
           :daily-data="usageStore.dailyUsageData"
+          :hourly-data="usageStore.hourlyUsageData"
           :model-data="usageStore.modelUsageData"
           :loading="usageStore.loading"
         />

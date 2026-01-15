@@ -45,6 +45,9 @@ class GrokClient:
         model = request["model"]
         content, images = GrokClient._extract_content(request["messages"])
         stream = request.get("stream", False)
+        
+        # 获取指定的凭证（如果有）
+        specified_credential = request.get("_credential")
 
         # 获取模型信息
         info = Models.get_model_info(model)
@@ -59,16 +62,30 @@ class GrokClient:
             logger.warning(f"[Client] 视频模型仅支持1张图片，已截取前1张")
             images = images[:1]
         
-        return await GrokClient._retry(model, content, images, grok_model, mode, is_video, stream)
+        return await GrokClient._retry(model, content, images, grok_model, mode, is_video, stream, specified_credential)
 
     @staticmethod
-    async def _retry(model: str, content: str, images: List[str], grok_model: str, mode: str, is_video: bool, stream: bool):
+    async def _retry(model: str, content: str, images: List[str], grok_model: str, mode: str, is_video: bool, stream: bool, specified_credential: str = None):
         """重试请求"""
         last_err = None
 
         for i in range(MAX_RETRY):
             try:
-                token = token_manager.get_token(model)
+                # 如果指定了凭证就用指定的，否则从池中获取
+                if specified_credential:
+                    token = f"sso-rw={specified_credential};sso={specified_credential}"
+                    logger.debug(f"[Client] 使用指定凭证: {specified_credential[:10]}...")
+                else:
+                    token = await token_manager.get_token_async(model)
+                
+                # 打印当前使用的凭证信息 (隐藏敏感部分)
+                token_val = token.split(";")[0].split("=")[1] if "=" in token else token[:20]
+                if token_val and len(token_val) > 8:
+                    token_display = f"{token_val[:4]}...{token_val[-4:]}"
+                else:
+                    token_display = "***"
+                logger.info(f"[GrokClient] 对话使用凭证: {token_display}")
+                
                 img_ids, img_uris = await GrokClient._upload(images, token)
 
                 # 视频模型创建会话

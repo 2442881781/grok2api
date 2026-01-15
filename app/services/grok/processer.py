@@ -107,19 +107,32 @@ class GrokResponseProcessor:
                     )
 
                 grok_resp = data.get("result", {}).get("response", {})
+                # Grok 可能返回 side-by-side 的多路响应；仅保留主路(index=0)，避免拼接两份内容
+                side_index = grok_resp.get("sideBySideIndex")
+                if side_index not in (None, 0):
+                    continue
                 
                 # 视频响应
                 if video_resp := grok_resp.get("streamingVideoGenerationResponse"):
                     if video_url := video_resp.get("videoUrl"):
                         content = await GrokResponseProcessor._build_video_content(video_url, auth_token)
-                        result = GrokResponseProcessor._build_response(content, model or "grok-imagine-0.9")
-                        
+
+                        # 视频生成用量（固定估算值）
+                        video_prompt_tokens = 0
+                        video_completion_tokens = 100
+                        result = GrokResponseProcessor._build_response(
+                            content,
+                            model or "grok-imagine-0.9",
+                            prompt_tokens=video_prompt_tokens,
+                            completion_tokens=video_completion_tokens
+                        )
+
                         # 记录视频生成用量
                         request_id = f"grok-video-{uuid.uuid4()}"
                         await GrokResponseProcessor._record_usage(
                             model=model or "grok-imagine-0.9",
-                            prompt_tokens=0,
-                            completion_tokens=100,  # 视频生成固定估算值
+                            prompt_tokens=video_prompt_tokens,
+                            completion_tokens=video_completion_tokens,
                             request_id=request_id,
                         )
                         
@@ -143,16 +156,23 @@ class GrokResponseProcessor:
                 if images := model_response.get("generatedImageUrls"):
                     content = await GrokResponseProcessor._append_images(content, images, auth_token)
 
-                result = GrokResponseProcessor._build_response(content, model_name)
-                
                 # 记录用量 - Grok API 不返回 token 数，使用估算值
                 # 估算: 1 token ≈ 4 字符 (英文) 或 1.5 字符 (中文混合)
                 # 这里使用保守估算
+                estimated_prompt_tokens = 0  # Grok 不返回 prompt tokens
                 estimated_completion_tokens = len(content) // 3 if content else 0
+
+                result = GrokResponseProcessor._build_response(
+                    content,
+                    model_name,
+                    prompt_tokens=estimated_prompt_tokens,
+                    completion_tokens=estimated_completion_tokens
+                )
+
                 request_id = f"grok-{uuid.uuid4()}"
                 await GrokResponseProcessor._record_usage(
                     model=model_name or model or "grok",
-                    prompt_tokens=0,  # Grok 不返回 prompt tokens
+                    prompt_tokens=estimated_prompt_tokens,
                     completion_tokens=estimated_completion_tokens,
                     request_id=request_id,
                 )
@@ -255,6 +275,11 @@ class GrokResponseProcessor:
                     grok_resp = data.get("result", {}).get("response", {})
                     logger.debug(f"[Processor] 解析响应: {len(grok_resp)} bytes")
                     if not grok_resp:
+                        continue
+
+                    # Grok 可能返回 side-by-side 的多路响应；仅保留主路(index=0)，避免拼接两份内容
+                    side_index = grok_resp.get("sideBySideIndex")
+                    if side_index not in (None, 0):
                         continue
                     
                     timeout_mgr.mark_received()
@@ -500,8 +525,20 @@ class GrokResponseProcessor:
         return content
 
     @staticmethod
-    def _build_response(content: str, model: str) -> OpenAIChatCompletionResponse:
-        """构建响应对象"""
+    def _build_response(
+        content: str,
+        model: str,
+        prompt_tokens: int = 0,
+        completion_tokens: int = 0
+    ) -> OpenAIChatCompletionResponse:
+        """构建响应对象
+
+        Args:
+            content: 响应内容
+            model: 模型名称
+            prompt_tokens: 输入 token 数
+            completion_tokens: 输出 token 数
+        """
         return OpenAIChatCompletionResponse(
             id=f"chatcmpl-{uuid.uuid4()}",
             object="chat.completion",
@@ -515,5 +552,13 @@ class GrokResponseProcessor:
                 ),
                 finish_reason="stop"
             )],
-            usage=None
+            usage={
+                # OpenAI 原生格式
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": prompt_tokens + completion_tokens,
+                # Vercel AI SDK / opencode 期望的格式
+                "input_tokens": prompt_tokens,
+                "output_tokens": completion_tokens,
+            }
         )

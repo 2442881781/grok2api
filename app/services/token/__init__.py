@@ -1,9 +1,23 @@
 """
-Token Management Module - 多 Provider Token 管理
+Token Management Module - 统一凭证管理
 
-支持按 Provider 隔离的 Token 池管理。
+支持多 Provider 的凭证管理，使用 CredentialStorage 接口。
 """
 
-from app.services.token.manager import TokenManager, token_manager
+from app.services.token.manager_v2 import (
+    CredentialManager,
+    credential_manager,
+    TokenType,
+    TokenStatus,
+    PROVIDER_TOKEN_TYPES,
+    MAX_FAILURES,
+)
 
-__all__ = ["TokenManager", "token_manager"]
+__all__ = [
+    "CredentialManager",
+    "credential_manager",
+    "TokenType",
+    "TokenStatus",
+    "PROVIDER_TOKEN_TYPES",
+    "MAX_FAILURES",
+]

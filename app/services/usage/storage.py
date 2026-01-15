@@ -186,6 +186,7 @@ class FileUsageStorage(UsageStorage):
             "completion_tokens": record.completion_tokens,
             "total_tokens": record.total_tokens,
             "request_id": record.request_id,
+            "api_key_name": record.api_key_name,
         }
 
     def _dict_to_record(self, data: Dict[str, Any]) -> UsageRecord:
@@ -198,6 +199,7 @@ class FileUsageStorage(UsageStorage):
             completion_tokens=data["completion_tokens"],
             total_tokens=data["total_tokens"],
             request_id=data.get("request_id"),
+            api_key_name=data.get("api_key_name"),
         )
 
     def _filter_records(
@@ -329,7 +331,7 @@ _usage_storage: Optional[UsageStorage] = None
 async def get_usage_storage() -> UsageStorage:
     """获取用量存储实例（单例）
     
-    根据环境变量 STORAGE_MODE 选择存储模式，目前仅支持 file 模式。
+    根据环境变量 STORAGE_MODE 选择存储模式，支持 file 和 mysql。
     
     Returns:
         UsageStorage 实例
@@ -337,16 +339,54 @@ async def get_usage_storage() -> UsageStorage:
     global _usage_storage
     
     if _usage_storage is None:
-        mode = os.getenv("STORAGE_MODE", "file").lower()
+        import os
+        import toml
+        from pathlib import Path
+        
+        # 优先从环境变量获取
+        mode = os.getenv("STORAGE_MODE", "").lower()
+        database_url = os.getenv("DATABASE_URL", "")
+        
+        # 尝试从 config.toml 获取
+        if not mode or (mode == "mysql" and not database_url):
+            config_file = Path(__file__).parents[3] / "config.toml"
+            if config_file.exists():
+                try:
+                    config = toml.load(config_file)
+                    storage_config = config.get("storage", {})
+                    if not mode:
+                        mode = storage_config.get("mode", "file").lower()
+                    if not database_url:
+                        database_url = storage_config.get("database_url", "")
+                except Exception as e:
+                    logger.warning(f"[UsageStorage] 读取配置文件失败: {e}")
+
+        # 默认回退
+        if not mode:
+            mode = "file"
+            
         data_dir = Path(__file__).parents[3] / "data"
         
-        # 目前仅实现文件存储，后续可扩展 MySQL 和 Redis
-        if mode == "file":
-            _usage_storage = FileUsageStorage(data_dir)
+        if mode == "mysql":
+            if not database_url:
+                logger.warning("[UsageStorage] MySQL 模式配置不完整(缺 DATABASE_URL)，回退到文件存储")
+                _usage_storage = FileUsageStorage(data_dir)
+            else:
+                try:
+                    from app.services.usage.storage_mysql import MySQLUsageStorage
+                    _usage_storage = MySQLUsageStorage(database_url)
+                    logger.info("[UsageStorage] 使用 MySQL 存储")
+                except ImportError:
+                    logger.warning("[UsageStorage] MySQL 依赖未安装，回退到文件存储")
+                    _usage_storage = FileUsageStorage(data_dir)
+                except Exception as e:
+                    logger.error(f"[UsageStorage] MySQL 初始化失败: {e}，回退到文件存储")
+                    _usage_storage = FileUsageStorage(data_dir)
         else:
-            # 其他模式暂时回退到文件存储
-            logger.warning(f"[UsageStorage] {mode} 模式暂未实现，使用文件存储")
+            if mode != "file":
+                logger.warning(f"[UsageStorage] {mode} 模式暂未实现，使用文件存储")
             _usage_storage = FileUsageStorage(data_dir)
+            logger.info("[UsageStorage] 使用文件存储")
         
         await _usage_storage.init()
     

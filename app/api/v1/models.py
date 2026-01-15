@@ -12,6 +12,7 @@ from fastapi import APIRouter, HTTPException, Depends, Request
 from app.models.grok_models import Models
 from app.core.auth import auth_manager
 from app.core.logger import logger
+from app.core.model_storage import model_storage_manager
 from app.services.providers.registry import provider_registry
 
 
@@ -23,8 +24,7 @@ async def list_models(request: Request, _: Optional[str] = Depends(auth_manager.
     """
     获取可用模型列表
     
-    返回所有启用 Provider 的模型，使用 provider/model 格式。
-    每个模型包含 provider、capabilities 和 max_tokens 字段。
+    优先从数据库读取，如果数据库为空则回退到 Provider Registry。
     
     Requirements: 3.6, 3.7
     """
@@ -32,33 +32,66 @@ async def list_models(request: Request, _: Optional[str] = Depends(auth_manager.
         logger.debug("[Models] 请求模型列表")
 
         timestamp = int(time.time())
-        model_data: List[Dict[str, Any]] = []
-        
-        # 获取所有启用 Provider 的模型
+        # 1. 尝试从数据库读取所有启用的模型
+        db_models_map: Dict[str, Dict[str, Any]] = {}
+        try:
+            db_models = await model_storage_manager.get_all_models(enabled_only=True)
+            for model in db_models:
+                db_models_map[model.id] = {
+                    "id": model.id,
+                    "object": "model",
+                    "created": timestamp,
+                    "owned_by": model.provider,
+                    "provider": model.provider,
+                    "provider_display": model.display_name.split()[0] if model.display_name else model.provider,
+                    "name": model.display_name or model.name,
+                    "capabilities": model.capabilities,
+                    "max_tokens": model.max_tokens,
+                    "context_window": model.context_window,
+                    "is_default": model.is_default,
+                }
+            logger.debug(f"[Models] 从数据库读取到 {len(db_models_map)} 个模型")
+        except Exception as e:
+            logger.warning(f"[Models] 从数据库读取失败: {e}")
+
+        # 2. 从 Provider Registry 获取所有启用的 Provider 的模型
+        registry_models_map: Dict[str, Dict[str, Any]] = {}
         enabled_providers = provider_registry.list_enabled_providers()
         
-        if enabled_providers:
-            # 使用新的多 Provider 架构
-            for provider in enabled_providers:
-                for model in provider.supported_models:
-                    model_info = {
-                        "id": provider.get_full_model_id(model.id),  # provider/model 格式
-                        "object": "model",
-                        "created": timestamp,
-                        "owned_by": provider.name,
-                        "provider": provider.name,
-                        "provider_display": provider.display_name,
-                        "name": model.name,
-                        "capabilities": [c.value for c in model.capabilities],
-                        "max_tokens": model.max_tokens,
-                        "context_window": model.context_window,
-                        "is_default": model.is_default,
-                    }
-                    model_data.append(model_info)
-            
-            logger.debug(f"[Models] 返回 {len(model_data)} 个模型 (来自 {len(enabled_providers)} 个 Provider)")
-        else:
-            # 回退到旧的 Grok 模型列表（向后兼容）
+        for provider in enabled_providers:
+            for model in provider.supported_models:
+                model_id = provider.get_full_model_id(model.id)
+                registry_models_map[model_id] = {
+                    "id": model_id,
+                    "object": "model",
+                    "created": timestamp,
+                    "owned_by": provider.name,
+                    "provider": provider.name,
+                    "provider_display": provider.display_name,
+                    "name": model.name,
+                    "capabilities": [c.value for c in model.capabilities],
+                    "max_tokens": model.max_tokens,
+                    "context_window": model.context_window,
+                    "is_default": model.is_default,
+                }
+        logger.debug(f"[Models] 从 Provider Registry 读取到 {len(registry_models_map)} 个模型")
+
+        # 3. 合并模型列表
+        # 规则：如果 DB 中有，以 DB 为准（可能已被用户手动禁用或修改）；如果 DB 中没有，使用 Registry 中的
+        
+        # 首先添加所有来自 Registry 的模型
+        final_models = registry_models_map.copy()
+        
+        # 然后使用 DB 模型覆盖或补充
+        # 注意：如果 DB 模型已禁用，它不会在 get_all_models(enabled_only=True) 中出现
+        # 所以最终合并结果将只包含数据库中启用的模型 + 注册表中不在 DB 中的所有模型
+        for mid, mdata in db_models_map.items():
+            final_models[mid] = mdata
+
+        model_data = list(final_models.values())
+        
+        if not model_data:
+            # 最终回退：旧的 Grok 模型列表
             for model in Models:
                 model_id = model.value
                 config = Models.get_model_info(model_id)
@@ -71,23 +104,14 @@ async def list_models(request: Request, _: Optional[str] = Depends(auth_manager.
                     "provider": "grok",
                     "provider_display": "Grok (xAI)",
                     "name": config.get("display_name", model_id),
-                    "capabilities": ["chat", "streaming"],  # 默认能力
+                    "capabilities": ["chat", "streaming"],
                     "max_tokens": config.get("default_max_output_tokens", 8192),
                     "context_window": config.get("supported_max_output_tokens", 131072),
                     "is_default": False,
-                    # 保留旧字段以兼容
-                    "display_name": config.get("display_name", model_id),
-                    "description": config.get("description", ""),
-                    "raw_model_path": config.get("raw_model_path", f"xai/{model_id}"),
-                    "default_temperature": config.get("default_temperature", 1.0),
-                    "default_max_output_tokens": config.get("default_max_output_tokens", 8192),
-                    "supported_max_output_tokens": config.get("supported_max_output_tokens", 131072),
-                    "default_top_p": config.get("default_top_p", 0.95)
                 }
-                
                 model_data.append(model_info)
             
-            logger.debug(f"[Models] 返回 {len(model_data)} 个模型 (旧版 Grok 模式)")
+            logger.debug(f"[Models] 从硬编码返回 {len(model_data)} 个模型")
         
         return {"object": "list", "data": model_data}
         
@@ -121,11 +145,36 @@ async def get_model(model_id: str, request: Request, _: Optional[str] = Depends(
         
         timestamp = int(time.time())
         
-        # 尝试从 Provider Registry 获取模型
+        # 优先从数据库查找
+        try:
+            # 尝试直接查找
+            db_model = await model_storage_manager.get_model(model_id)
+            
+            # 如果没找到且没有 provider 前缀，尝试添加 grok/ 前缀
+            if not db_model and "/" not in model_id:
+                db_model = await model_storage_manager.get_model(f"grok/{model_id}")
+            
+            if db_model and db_model.is_enabled:
+                return {
+                    "id": db_model.id,
+                    "object": "model",
+                    "created": timestamp,
+                    "owned_by": db_model.provider,
+                    "provider": db_model.provider,
+                    "provider_display": db_model.display_name.split()[0] if db_model.display_name else db_model.provider,
+                    "name": db_model.display_name or db_model.name,
+                    "capabilities": db_model.capabilities,
+                    "max_tokens": db_model.max_tokens,
+                    "context_window": db_model.context_window,
+                    "is_default": db_model.is_default,
+                }
+        except Exception as e:
+            logger.warning(f"[Models] 从数据库查找失败: {e}")
+        
+        # 回退：从 Provider Registry 获取
         enabled_providers = provider_registry.list_enabled_providers()
         
         if enabled_providers:
-            # 解析 provider/model 格式
             if "/" in model_id:
                 provider_name, model_name = model_id.split("/", 1)
                 provider = provider_registry.get_provider(provider_name)
@@ -147,7 +196,6 @@ async def get_model(model_id: str, request: Request, _: Optional[str] = Depends(
                             "is_default": model_info_obj.is_default,
                         }
             else:
-                # 无前缀，在所有启用的 Provider 中查找
                 for provider in enabled_providers:
                     model_info_obj = provider.get_model_info(model_id)
                     if model_info_obj:
@@ -165,8 +213,7 @@ async def get_model(model_id: str, request: Request, _: Optional[str] = Depends(
                             "is_default": model_info_obj.is_default,
                         }
         
-        # 回退到旧的 Grok 模型验证（向后兼容）
-        # 去掉可能的 provider 前缀
+        # 最终回退：旧的 Grok 模型验证
         pure_model_id = model_id.split("/")[-1] if "/" in model_id else model_id
         
         if Models.is_valid_model(pure_model_id):
@@ -184,24 +231,10 @@ async def get_model(model_id: str, request: Request, _: Optional[str] = Depends(
                 "max_tokens": config.get("default_max_output_tokens", 8192),
                 "context_window": config.get("supported_max_output_tokens", 131072),
                 "is_default": False,
-                # 保留旧字段以兼容
-                "display_name": config.get("display_name", pure_model_id),
-                "description": config.get("description", ""),
-                "raw_model_path": config.get("raw_model_path", f"xai/{pure_model_id}"),
-                "default_temperature": config.get("default_temperature", 1.0),
-                "default_max_output_tokens": config.get("default_max_output_tokens", 8192),
-                "supported_max_output_tokens": config.get("supported_max_output_tokens", 131072),
-                "default_top_p": config.get("default_top_p", 0.95)
             }
         
         # 模型不存在
         logger.warning(f"[Models] 模型不存在: {model_id}")
-        
-        # 获取可用模型列表
-        available_models = []
-        for provider in enabled_providers:
-            for model in provider.supported_models:
-                available_models.append(provider.get_full_model_id(model.id))
         
         raise HTTPException(
             status_code=404,
@@ -210,7 +243,6 @@ async def get_model(model_id: str, request: Request, _: Optional[str] = Depends(
                     "message": f"Model '{model_id}' not found",
                     "type": "invalid_request_error", 
                     "code": "model_not_found",
-                    "available_models": available_models[:20] if available_models else None  # 限制数量
                 }
             }
         )

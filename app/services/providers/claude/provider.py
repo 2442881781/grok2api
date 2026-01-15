@@ -27,6 +27,13 @@ from app.services.providers.base import (
 from app.core.exception import ProviderException, ProviderErrorCode
 from app.core.logger import logger
 from app.services.usage import get_usage_service
+from app.core.credential_storage import (
+    CREDENTIAL_TYPE_KEYS,
+    CREDENTIAL_TYPE_OAUTH_WEB,
+    CREDENTIAL_TYPE_CLAUDE_WEB,
+    CREDENTIAL_STATUS_ACTIVE,
+)
+from app.services.providers.claude.web_service import ClaudeWebClient
 
 
 @dataclass
@@ -74,40 +81,65 @@ class ClaudeProvider(BaseProvider):
     # 支持的模型列表
     # Requirements: 6.2
     MODELS = [
+        # Claude 4.5 系列 (最新)
         ModelInfo(
-            "claude-3-opus-20240229",
-            "Claude 3 Opus",
+            "claude-sonnet-4-5-20250929",
+            "Claude Sonnet 4.5",
             [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
-            4096,
+            64000,
+            200000,
+            is_default=True
+        ),
+        ModelInfo(
+            "claude-haiku-4-5-20251001",
+            "Claude Haiku 4.5",
+            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
+            64000,
             200000
         ),
         ModelInfo(
-            "claude-3-sonnet-20240229",
-            "Claude 3 Sonnet",
+            "claude-opus-4-5-20251101",
+            "Claude Opus 4.5",
             [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
-            4096,
+            64000,
             200000
         ),
+        # Claude 4 系列 (Legacy)
+        ModelInfo(
+            "claude-opus-4-1-20250805",
+            "Claude Opus 4.1",
+            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
+            32000,
+            200000
+        ),
+        ModelInfo(
+            "claude-sonnet-4-20250514",
+            "Claude Sonnet 4",
+            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
+            64000,
+            200000
+        ),
+        ModelInfo(
+            "claude-opus-4-20250514",
+            "Claude Opus 4",
+            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
+            32000,
+            200000
+        ),
+        # Claude 3.7 系列
+        ModelInfo(
+            "claude-3-7-sonnet-20250219",
+            "Claude 3.7 Sonnet",
+            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
+            64000,
+            200000
+        ),
+        # Claude 3 系列 (Legacy)
         ModelInfo(
             "claude-3-haiku-20240307",
             "Claude 3 Haiku",
             [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
             4096,
-            200000
-        ),
-        ModelInfo(
-            "claude-3-5-sonnet-20241022",
-            "Claude 3.5 Sonnet",
-            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
-            8192,
-            200000,
-            is_default=True
-        ),
-        ModelInfo(
-            "claude-3-5-haiku-20241022",
-            "Claude 3.5 Haiku",
-            [ProviderCapability.CHAT, ProviderCapability.VISION, ProviderCapability.STREAMING],
-            8192,
             200000
         ),
     ]
@@ -124,7 +156,139 @@ class ClaudeProvider(BaseProvider):
         
         super().__init__(config)
         self.config: ClaudeConfig = config
+        self._current_credential = None  # 当前使用的凭证
+        self._current_credential_type = None  # 当前凭证类型
         logger.info(f"[ClaudeProvider] 初始化完成，启用状态: {self._enabled}")
+    
+    async def _get_next_credential(self) -> tuple:
+        """
+        获取下一个可用凭证（使用 Round Robin）
+        
+        Returns:
+            (credential_key, credential_type, access_token_or_api_key) 元组
+            如果没有可用凭证，返回 (None, None, None)
+        """
+        from app.services.token.manager_v2 import credential_manager
+        
+        # 使用 Round Robin 选择凭证
+        credential = await credential_manager.select_credential_round_robin("claude")
+        
+        if not credential:
+            logger.warning("[ClaudeProvider] 没有可用的 Claude 凭证")
+            return None, None, None
+        
+        # 根据凭证类型获取 token
+        if credential.credential_type == CREDENTIAL_TYPE_OAUTH_WEB:
+            # OAuth Web 凭证，需要从 TokenCache 获取 access_token
+            access_token = await self._get_oauth_access_token(credential.credential_key)
+            if access_token:
+                return credential.credential_key, CREDENTIAL_TYPE_OAUTH_WEB, access_token
+            else:
+                logger.warning(f"[ClaudeProvider] OAuth 凭证无法获取 access_token: {credential.credential_key[:10]}...")
+                return None, None, None
+        elif credential.credential_type == CREDENTIAL_TYPE_CLAUDE_WEB:
+            # Claude Web 凭证 (Session Key)
+            return credential.credential_key, CREDENTIAL_TYPE_CLAUDE_WEB, credential.credential_key
+        else:
+            # API Key 凭证
+            return credential.credential_key, CREDENTIAL_TYPE_KEYS, credential.credential_key
+    
+    async def _get_oauth_access_token(self, refresh_token: str) -> Optional[str]:
+        """
+        从 TokenCache 获取 OAuth access_token
+        
+        Args:
+            refresh_token: OAuth refresh_token
+            
+        Returns:
+            access_token 或 None
+        """
+        from app.services.oauth.token_cache import TokenCacheService
+        
+        token_cache = TokenCacheService.get_instance()
+        
+        # 设置 Claude OAuth 刷新回调（如果尚未设置）
+        if not token_cache._refresh_callback:
+            token_cache.set_refresh_callback(self._refresh_claude_token)
+        
+        return await token_cache.get_token(refresh_token)
+    
+    async def _refresh_claude_token(self, refresh_token: str):
+        """
+        刷新 Claude OAuth Token
+        
+        Args:
+            refresh_token: OAuth refresh_token
+            
+        Returns:
+            TokenInfo 或 None
+        """
+        from app.services.oauth.claude import ClaudeOAuthService
+        from app.services.oauth.gemini import TokenInfo
+        
+        try:
+            service = ClaudeOAuthService()
+            token_info = await service.refresh_token_with_retry(refresh_token)
+            
+            # 转换为 Gemini TokenInfo 格式（复用 TokenCacheService）
+            return TokenInfo(
+                access_token=token_info.access_token,
+                refresh_token=token_info.refresh_token,
+                expires_at=token_info.expires_at,
+                email=token_info.email,
+                token_type=token_info.token_type,
+            )
+        except Exception as e:
+            logger.error(f"[ClaudeProvider] Token 刷新失败: {e}")
+            return None
+    
+    async def _record_credential_success(self, credential_key: str) -> None:
+        """记录凭证调用成功"""
+        from app.services.token.manager_v2 import credential_manager
+        await credential_manager.reset_failure("claude", credential_key)
+    
+    async def _record_credential_failure(self, credential_key: str, status: int, message: str) -> None:
+        """记录凭证调用失败"""
+        from app.services.token.manager_v2 import credential_manager
+        await credential_manager.record_failure("claude", credential_key, status, message)
+    
+    async def _get_credential_by_key(self, credential_key: str) -> Optional[tuple]:
+        """
+        根据凭证 key 获取凭证信息
+        
+        Args:
+            credential_key: 凭证 key
+            
+        Returns:
+            (credential_key, credential_type, token) 元组，或 None 如果不存在
+        """
+        try:
+            from app.core.credential_manager import credential_manager as storage_manager
+            
+            storage = storage_manager.get_storage()
+            
+            # 尝试 API Key 类型
+            record = await storage.get_by_key("claude", CREDENTIAL_TYPE_KEYS, credential_key)
+            if record:
+                return credential_key, CREDENTIAL_TYPE_KEYS, credential_key
+            
+            # 尝试 OAuth Web 类型
+            record = await storage.get_by_key("claude", CREDENTIAL_TYPE_OAUTH_WEB, credential_key)
+            if record:
+                access_token = await self._get_oauth_access_token(credential_key)
+                if access_token:
+                    return credential_key, CREDENTIAL_TYPE_OAUTH_WEB, access_token
+            
+            # 尝试 Claude Web 类型
+            record = await storage.get_by_key("claude", CREDENTIAL_TYPE_CLAUDE_WEB, credential_key)
+            if record:
+                return credential_key, CREDENTIAL_TYPE_CLAUDE_WEB, credential_key
+            
+            return None
+            
+        except Exception as e:
+            logger.error(f"[ClaudeProvider] 根据 key 获取凭证失败: {e}")
+            return None
     
     async def _record_usage(
         self,
@@ -220,25 +384,45 @@ class ClaudeProvider(BaseProvider):
         """
         检查 Provider 是否启用
         
-        Claude 需要 api_key 才能启用。
+        Claude 可以通过 api_key 配置或数据库凭证启用。
         
         Returns:
             bool: Provider 是否可用
         """
-        return self._enabled and bool(self.config.api_key)
+        # 如果配置了 api_key，直接启用
+        if self._enabled and bool(self.config.api_key):
+            return True
+        
+        # 否则检查数据库中是否有可用凭证
+        # 这里返回 True，实际凭证检查在 chat_completion 中进行
+        return self._enabled
     
-    def _get_headers(self) -> Dict[str, str]:
+    def _get_headers(self, token: Optional[str] = None, credential_type: Optional[str] = None) -> Dict[str, str]:
         """
         获取请求头
+        
+        Args:
+            token: API Key 或 OAuth access_token
+            credential_type: 凭证类型
         
         Returns:
             请求头字典
         """
-        return {
-            "x-api-key": self.config.api_key,
+        headers = {
             "anthropic-version": self.config.anthropic_version,
             "Content-Type": "application/json",
         }
+        
+        # 根据凭证类型设置认证头
+        if credential_type == CREDENTIAL_TYPE_OAUTH_WEB:
+            # OAuth 使用 Bearer token
+            headers["Authorization"] = f"Bearer {token}"
+        else:
+            # API Key 使用 x-api-key
+            api_key = token or self.config.api_key
+            headers["x-api-key"] = api_key
+        
+        return headers
     
     def _get_client_kwargs(self) -> Dict[str, Any]:
         """
@@ -642,6 +826,10 @@ class ClaudeProvider(BaseProvider):
         将 OpenAI 格式请求转换为 Anthropic 格式，发送请求，
         然后将响应转换回 OpenAI 格式。
         
+        支持两种凭证类型：
+        - API Key (keys): 使用 x-api-key 头
+        - OAuth Web (oauth-web): 使用 Bearer token
+        
         Requirements: 6.3, 6.4
         
         Args:
@@ -657,26 +845,74 @@ class ClaudeProvider(BaseProvider):
         """
         if not self.is_enabled():
             raise ProviderException(
-                message="Claude Provider is not enabled or API key is missing",
+                message="Claude Provider is not enabled",
                 error_code=ProviderErrorCode.PROVIDER_DISABLED,
                 provider=self.name,
             )
         
         # 移除内部使用的字段
         request.pop("_provider", None)
+        specified_credential = request.pop("_credential", None)
+        
+        # 获取凭证
+        credential_key = None
+        credential_type = None
+        token = None
+        
+        # 如果指定了凭证，使用指定的凭证
+        if specified_credential:
+            credential = await self._get_credential_by_key(specified_credential)
+            if credential:
+                credential_key, credential_type, token = credential
+                logger.debug(f"[ClaudeProvider] 使用指定凭证: {specified_credential[:10]}...")
+            else:
+                logger.warning(f"[ClaudeProvider] 指定凭证不存在: {specified_credential[:10]}..., 回退到自动选择")
+        
+        # 如果没有指定凭证或指定凭证不存在，使用自动选择
+        if not token:
+            # 优先使用配置的 api_key
+            if self.config.api_key:
+                token = self.config.api_key
+                credential_type = CREDENTIAL_TYPE_KEYS
+            else:
+                # 从数据库获取凭证
+                credential_key, credential_type, token = await self._get_next_credential()
+                
+                if not token:
+                    raise ProviderException(
+                        message="No available Claude credentials",
+                        error_code=ProviderErrorCode.AUTH_FAILED,
+                        provider=self.name,
+                    )
+        
+        self._current_credential = credential_key
+        self._current_credential_type = credential_type
+        
+        # Handle Claude Web Request
+        if credential_type == CREDENTIAL_TYPE_CLAUDE_WEB:
+            model = request.get("model", "claude-3-sonnet-20240229")
+            # Convert messages to prompt string and extract files
+            messages = request.get("messages", [])
+            prompt = self._convert_to_prompt(messages)
+            files = self._extract_files(messages)
+            
+            if stream:
+                return self._stream_response_web(model, prompt, files, credential_key, token)
+            else:
+                return await self._chat_completion_web(model, prompt, files, credential_key, token)
         
         # 转换请求格式
         anthropic_request = self._transform_request(request)
         anthropic_request["stream"] = stream
         
-        logger.debug(f"[ClaudeProvider] 处理请求，模型: {request.get('model')}, 流式: {stream}")
+        logger.debug(f"[ClaudeProvider] 处理请求，模型: {request.get('model')}, 流式: {stream}, 凭证类型: {credential_type}")
         
         try:
             async with httpx.AsyncClient(**self._get_client_kwargs()) as client:
-                headers = self._get_headers()
+                headers = self._get_headers(token, credential_type)
                 
                 if stream:
-                    return self._stream_response(client, anthropic_request, headers)
+                    return self._stream_response(client, anthropic_request, headers, credential_key)
                 else:
                     response = await client.post(
                         "/v1/messages",
@@ -685,7 +921,18 @@ class ClaudeProvider(BaseProvider):
                     )
                     
                     if response.status_code != 200:
+                        # 记录失败
+                        if credential_key:
+                            await self._record_credential_failure(
+                                credential_key, 
+                                response.status_code, 
+                                response.text[:200]
+                            )
                         self._handle_error_response(response)
+                    
+                    # 记录成功
+                    if credential_key:
+                        await self._record_credential_success(credential_key)
                     
                     # 转换响应格式
                     result = self._transform_response(response.json())
@@ -706,6 +953,8 @@ class ClaudeProvider(BaseProvider):
             raise
         except httpx.TimeoutException as e:
             logger.error(f"[ClaudeProvider] 请求超时: {e}")
+            if credential_key:
+                await self._record_credential_failure(credential_key, 408, str(e))
             raise ProviderException(
                 message=f"Request timeout: {e}",
                 error_code=ProviderErrorCode.TIMEOUT_ERROR,
@@ -731,6 +980,7 @@ class ClaudeProvider(BaseProvider):
         client: httpx.AsyncClient,
         request: Dict[str, Any],
         headers: Dict[str, str],
+        credential_key: Optional[str] = None,
     ) -> AsyncGenerator[str, None]:
         """
         处理流式响应
@@ -741,6 +991,7 @@ class ClaudeProvider(BaseProvider):
             client: HTTP 客户端
             request: Anthropic 格式的请求体
             headers: 请求头
+            credential_key: 凭证 key（用于记录成功/失败）
             
         Yields:
             OpenAI SSE 格式的响应行
@@ -760,7 +1011,18 @@ class ClaudeProvider(BaseProvider):
             if response.status_code != 200:
                 # 读取完整响应以获取错误信息
                 await response.aread()
+                # 记录失败
+                if credential_key:
+                    await self._record_credential_failure(
+                        credential_key, 
+                        response.status_code, 
+                        response.text[:200] if hasattr(response, 'text') else "Unknown error"
+                    )
                 self._handle_error_response(response)
+            
+            # 记录成功
+            if credential_key:
+                await self._record_credential_success(credential_key)
             
             current_event_type = None
             
@@ -802,6 +1064,26 @@ class ClaudeProvider(BaseProvider):
             request_id=request_id,
         )
     
+    async def test_credential(self, credential: str, credential_type: str) -> Dict[str, Any]:
+        """Override to support Claude Web validation."""
+        if credential_type == CREDENTIAL_TYPE_CLAUDE_WEB:
+            try:
+                client = ClaudeWebClient(session_key=credential, proxy=self.config.proxy_url)
+                org_id = await client.get_organization_id()
+                return {
+                    "success": True,
+                    "message": f"Valid session. Org ID: {org_id}",
+                    "data": {"valid": True, "org_id": org_id}
+                }
+            except Exception as e:
+                 return {
+                    "success": False,
+                    "message": f"Invalid session: {e}",
+                    "data": {"valid": False, "error": str(e)}
+                }
+        
+        return await super().test_credential(credential, credential_type)
+
     async def validate_token(self, token: str) -> bool:
         """
         验证 Claude API Key 有效性
@@ -858,6 +1140,208 @@ class ClaudeProvider(BaseProvider):
             ProviderCapability.VISION,
         }
         return capability in supported
+
+    def _convert_to_prompt(self, messages: List[Dict[str, Any]]) -> str:
+        """Convert OpenAI messages to Claude Web prompt."""
+        prompt = ""
+        for msg in messages:
+            role = msg.get("role")
+            content = msg.get("content")
+            
+            # Simple role mapping
+            if role == "system":
+                prompt += f"System: "
+            elif role == "user":
+                prompt += f"\n\nHuman: "
+            elif role == "assistant":
+                prompt += f"\n\nAssistant: "
+            
+            if isinstance(content, str):
+                prompt += content
+            elif isinstance(content, list):
+                # Handle multi-modal content (text parts only)
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "text":
+                        prompt += part.get("text", "")
+            
+            prompt += "\n\n"
+        
+        # Add a final assistant marker if not present to prompt generation
+        if not prompt.strip().endswith("Assistant:"):
+             prompt += "\n\nAssistant: "
+
+        return prompt
+
+    def _extract_files(self, messages: List[Dict[str, Any]]) -> List[str]:
+        """Extract base64 images/files from messages."""
+        files = []
+        for msg in messages:
+            content = msg.get("content")
+            if isinstance(content, list):
+                for part in content:
+                    if isinstance(part, dict) and part.get("type") == "image_url":
+                        url = part.get("image_url", {}).get("url", "")
+                        if url and url.startswith("data:"):
+                            files.append(url)
+        return files
+
+    async def _chat_completion_web(
+        self, 
+        model: str, 
+        prompt: str,
+        files: List[str], 
+        credential_key: str, 
+        session_key: str
+    ) -> Dict[str, Any]:
+        """Execute non-streaming chat completion via Web API."""
+        client = ClaudeWebClient(session_key=session_key, proxy=self.config.proxy_url)
+        conv_id = None
+        
+        try:
+            if files:
+                await client.upload_file(files)
+                
+            conv_id = await client.create_conversation(model)
+            
+            full_response = ""
+            async for event in client.send_message(conv_id, prompt):
+                # We are interested in "completion" or text delta
+                if event.get("type") == "completion":
+                    full_response += event.get("completion", "")
+                elif event.get("type") == "content_block_delta":
+                    delta = event.get("delta", {})
+                    if delta.get("type") == "text_delta":
+                        full_response += delta.get("text", "")
+                    elif delta.get("type") == "thinking_delta":
+                        # Optionally handle thinking
+                        pass
+
+            # Record success
+            await self._record_credential_success(credential_key)
+            
+            # Construct response
+            return {
+                "id": f"chatcmpl-{str(uuid.uuid4())[:8]}",
+                "object": "chat.completion",
+                "created": int(time.time()),
+                "model": model,
+                "choices": [{
+                    "index": 0,
+                    "message": {
+                        "role": "assistant",
+                        "content": full_response
+                    },
+                    "finish_reason": "stop"
+                }],
+                "usage": {
+                    "prompt_tokens": len(prompt) // 4, # Approximate
+                    "completion_tokens": len(full_response) // 4,
+                    "total_tokens": (len(prompt) + len(full_response)) // 4
+                }
+            }
+            
+        except Exception as e:
+            logger.error(f"[ClaudeProvider] Web request failed: {e}")
+            await self._record_credential_failure(credential_key, 500, str(e))
+            raise ProviderException(
+                message=str(e),
+                error_code=ProviderErrorCode.PROVIDER_ERROR,
+                provider=self.name
+            )
+        finally:
+            if conv_id and getattr(self.config, "chat_delete", True): # Default to delete
+                 await client.delete_conversation(conv_id)
+
+    async def _stream_response_web(
+        self, 
+        model: str, 
+        prompt: str, 
+        files: List[str],
+        credential_key: str, 
+        session_key: str
+    ) -> AsyncGenerator[str, None]:
+        """Stream response via Web API."""
+        client = ClaudeWebClient(session_key=session_key, proxy=self.config.proxy_url)
+        conv_id = None
+        
+        try:
+            if files:
+                await client.upload_file(files)
+
+            conv_id = await client.create_conversation(model)
+            
+            # Record success (optimistic)
+            await self._record_credential_success(credential_key)
+            
+            async for event in client.send_message(conv_id, prompt):
+                # Transform to OpenAI SSE format
+                chunk_json = None
+                
+                event_type = event.get("type")
+                
+                if event_type == "content_block_delta":
+                    delta = event.get("delta", {})
+                    text = ""
+                    if delta.get("type") == "text_delta":
+                        text = delta.get("text", "")
+                    elif delta.get("type") == "thinking_delta":
+                         # Thinking delta
+                         text = delta.get("thinking", "")
+                         pass 
+                    
+                    if text:
+                        chunk_json = {
+                            "id": f"chatcmpl-{str(uuid.uuid4())[:8]}",
+                            "object": "chat.completion.chunk",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [{
+                                "index": 0,
+                                "delta": {"content": text},
+                                "finish_reason": None
+                            }]
+                        }
+                
+                elif event_type == "completion":
+                     # Legacy completion event?
+                     text = event.get("completion", "")
+                     if text:
+                        chunk_json = {
+                            "id": f"chatcmpl-{str(uuid.uuid4())[:8]}",
+                            "object": "chat.completion.chunk",
+                            "created": int(time.time()),
+                            "model": model,
+                            "choices": [{
+                                "index": 0,
+                                "delta": {"content": text},
+                                "finish_reason": None
+                            }]
+                        }
+
+                if chunk_json:
+                    yield f"data: {json.dumps(chunk_json)}\n\n"
+            
+            # Send done
+            yield "data: [DONE]\n\n"
+            
+        except Exception as e:
+            logger.error(f"[ClaudeProvider] Web stream failed: {e}")
+            await self._record_credential_failure(credential_key, 500, str(e))
+            # In stream, we can't easily raise exception to caller if already yielded
+            # But we can try or just log
+            error_chunk = {
+                "error": {
+                    "message": str(e),
+                    "type": "server_error",
+                    "code": 500
+                }
+            }
+            yield f"data: {json.dumps(error_chunk)}\n\n"
+            
+        finally:
+            if conv_id:
+                 # Clean up conversation
+                 await client.delete_conversation(conv_id)
 
 
 # 创建默认实例的工厂函数

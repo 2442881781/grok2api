@@ -18,28 +18,33 @@ router = APIRouter(tags=["用量统计"])
 
 # === 辅助函数 ===
 
-def _parse_date(date_str: Optional[str], param_name: str) -> Optional[datetime]:
+def _parse_date(date_str: Optional[str], param_name: str, end_of_day: bool = False) -> Optional[datetime]:
     """解析日期字符串为 datetime 对象
-    
+
     Args:
         date_str: ISO 格式日期字符串 (YYYY-MM-DD 或 YYYY-MM-DDTHH:MM:SS)
         param_name: 参数名称（用于错误消息）
-        
+        end_of_day: 如果为 True 且输入为日期格式(无时间)，则设置为当天 23:59:59
+
     Returns:
         datetime 对象或 None
-        
+
     Raises:
         HTTPException: 日期格式无效时
     """
     if not date_str:
         return None
-    
+
     try:
         # 尝试解析完整 ISO 格式
         if "T" in date_str:
             return datetime.fromisoformat(date_str.replace("Z", "+00:00"))
         # 尝试解析日期格式
-        return datetime.strptime(date_str, "%Y-%m-%d")
+        dt = datetime.strptime(date_str, "%Y-%m-%d")
+        # 如果是结束日期，设置为当天 23:59:59
+        if end_of_day:
+            dt = dt.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return dt
     except ValueError:
         raise HTTPException(
             status_code=400,
@@ -79,8 +84,8 @@ async def get_usage_summary(
         
         # 解析日期参数
         start_dt = _parse_date(start_date, "start_date")
-        end_dt = _parse_date(end_date, "end_date")
-        
+        end_dt = _parse_date(end_date, "end_date", end_of_day=True)
+
         # 获取汇总数据
         service = await get_usage_service()
         summary = await service.get_summary(
@@ -97,13 +102,16 @@ async def get_usage_summary(
         by_date_dict = {
             k: v.model_dump() for k, v in summary.by_date.items()
         }
-        
+        by_hour_dict = {
+            str(k): v.model_dump() for k, v in summary.by_hour.items()
+        }
+
         logger.debug(
             f"[UsageAPI] 用量汇总获取成功: "
             f"total_requests={summary.total_requests}, "
             f"total_tokens={summary.total_tokens}"
         )
-        
+
         return {
             "success": True,
             "data": {
@@ -113,6 +121,7 @@ async def get_usage_summary(
                 "total_requests": summary.total_requests,
                 "by_model": by_model_dict,
                 "by_date": by_date_dict,
+                "by_hour": by_hour_dict,
             }
         }
         
@@ -151,8 +160,8 @@ async def get_usage_records(
         
         # 解析日期参数
         start_dt = _parse_date(start_date, "start_date")
-        end_dt = _parse_date(end_date, "end_date")
-        
+        end_dt = _parse_date(end_date, "end_date", end_of_day=True)
+
         # 获取分页记录
         service = await get_usage_service()
         records, total = await service.get_records(

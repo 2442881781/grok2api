@@ -1,0 +1,28 @@
+# AiProxy2Api 应用配置
+# 此文件用于配置应用级别的设置，与运行时数据分离
+
+[storage]
+# 存储模式: file, mysql, redis
+mode = "mysql"
+
+# MySQL/Redis 连接字符串 (mode 为 mysql 或 redis 时必填)
+# MySQL: mysql://user:password@host:port/database
+# Redis: redis://[:password@]host:port/db
+database_url = "mysql://root:admin123456@154.37.222.126:30306/aiproxy2api"
+
+# Gemini OAuth 配置
+# 要启用 Gemini OAuth 登录功能，需要在 Google Cloud Console 创建 OAuth 2.0 凭证
+# 1. 访问 https://console.cloud.google.com/apis/credentials
+# 2. 创建 OAuth 2.0 客户端 ID（Web 应用类型）
+# 3. 添加授权重定向 URI: http://your-domain/api/oauth/gemini/callback
+# 4. 将 client_id 和 client_secret 填入下方配置
+
+[providers.gemini]
+# Google OAuth 客户端 ID
+# oauth_client_id = "your-client-id.apps.googleusercontent.com"
+
+# Google OAuth 客户端密钥
+# oauth_client_secret = "your-client-secret"
+
+# OAuth 回调 URI（可选，默认使用 base_url + /api/oauth/gemini/callback）
+# oauth_redirect_uri = "http://localhost:8001/api/oauth/gemini/callback"

@@ -202,13 +202,21 @@ class TestGeminiProviderConfig:
 class TestGeminiProviderEnableDisable:
     """
     Test enable/disable functionality
+    
+    Note: GeminiProvider now supports two authentication modes:
+    1. API Key mode: requires api_key
+    2. OAuth mode: uses OAuth credentials from credential manager
+    
+    When enabled=True and no api_key, the provider is still enabled
+    for OAuth mode. The actual credential check happens at request time.
     """
     
-    def test_gemini_provider_disabled_without_api_key(self):
-        """GeminiProvider SHALL be disabled without api_key"""
+    def test_gemini_provider_enabled_without_api_key_for_oauth(self):
+        """GeminiProvider SHALL be enabled without api_key (for OAuth mode)"""
         config = GeminiConfig(enabled=True, api_key="")
         provider = GeminiProvider(config)
-        assert not provider.is_enabled()
+        # Provider is enabled for OAuth mode even without api_key
+        assert provider.is_enabled()
     
     def test_gemini_provider_enabled_with_api_key(self):
         """GeminiProvider SHALL be enabled with api_key"""
@@ -219,6 +227,12 @@ class TestGeminiProviderEnableDisable:
     def test_gemini_provider_disabled_when_config_disabled(self):
         """GeminiProvider SHALL be disabled when config.enabled is False"""
         config = GeminiConfig(enabled=False, api_key="test-api-key")
+        provider = GeminiProvider(config)
+        assert not provider.is_enabled()
+    
+    def test_gemini_provider_disabled_when_config_disabled_no_api_key(self):
+        """GeminiProvider SHALL be disabled when config.enabled is False even without api_key"""
+        config = GeminiConfig(enabled=False, api_key="")
         provider = GeminiProvider(config)
         assert not provider.is_enabled()
 

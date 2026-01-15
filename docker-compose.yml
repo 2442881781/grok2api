@@ -13,9 +13,9 @@ services:
 
       # ===== 数据库 =====
       # 仅在STORAGE_MODE=mysql或redis时需要
-      # - DATABASE_URL=mysql://user:password@host:3306/aiproxy2api
       # MySQL格式: mysql://user:password@host:port/database
       # Redis格式: redis://host:port/db 或 redis://user:password@host:port/db
+      # - DATABASE_URL=mysql://root:admin123456@154.37.222.126:30306/aiproxy2api
 
       # ===== Worker数量 =====
       # 默认1，建议：CPU核心数 * 2，多进程模式下建议使用MySQL/Redis存储

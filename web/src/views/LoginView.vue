@@ -66,7 +66,7 @@ async function handleLogin() {
 
     if (response.success) {
       toast.success('登录成功')
-      router.push('/tokens')
+      router.push('/credentials')
     } else {
       // Requirements: 2.3 - 显示错误消息
       toast.error(response.message || '登录失败，请检查用户名和密码')
@@ -152,10 +152,6 @@ function onSubmit(event: Event) {
           </UiButton>
         </form>
 
-        <!-- Footer -->
-        <div class="mt-6 text-center text-xs text-muted-foreground">
-          <p>Created By Chenyme © 2025</p>
-        </div>
       </div>
     </div>
   </div>

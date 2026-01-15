@@ -145,6 +145,49 @@ class BaseProvider(ABC):
         """
         pass
     
+    async def test_credential(self, credential: str, credential_type: str) -> Dict[str, Any]:
+        """
+        测试凭证可用性（详细测试）
+        
+        与 validate_token 不同，此方法返回详细的测试结果，
+        包括成功/失败状态、错误类型、剩余配额等信息。
+        
+        Args:
+            credential: 凭证值（API Key、refresh_token、SSO cookie 等）
+            credential_type: 凭证类型（keys、oauth、sso、ssoSuper 等）
+            
+        Returns:
+            Dict 包含:
+            - success: bool - 测试是否成功
+            - message: str - 结果消息
+            - data: Dict - 详细数据
+                - valid: bool - 凭证是否有效
+                - error_type: str - 错误类型（expired、limited、blocked、unknown）
+                - error_code: Any - 错误代码
+                - 其他 Provider 特定字段
+        """
+        # 默认实现：使用 validate_token 进行简单验证
+        try:
+            is_valid = await self.validate_token(credential)
+            if is_valid:
+                return {
+                    "success": True,
+                    "message": "凭证有效",
+                    "data": {"valid": True}
+                }
+            else:
+                return {
+                    "success": False,
+                    "message": "凭证无效",
+                    "data": {"valid": False, "error_type": "invalid", "error_code": "VALIDATION_FAILED"}
+                }
+        except Exception as e:
+            return {
+                "success": False,
+                "message": f"测试失败: {str(e)}",
+                "data": {"valid": False, "error_type": "unknown", "error_code": "TEST_ERROR"}
+            }
+    
     def list_models(self) -> List[Dict[str, Any]]:
         """
         列出所有支持的模型（带 provider 前缀）

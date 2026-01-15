@@ -128,6 +128,7 @@ function changePageSize(event: Event) {
           <thead class="bg-muted/50">
             <tr class="border-b border-border">
               <th class="h-10 px-4 text-left align-middle text-sm font-medium text-muted-foreground">时间</th>
+              <th class="h-10 px-4 text-left align-middle text-sm font-medium text-muted-foreground">API Key</th>
               <th class="h-10 px-4 text-left align-middle text-sm font-medium text-muted-foreground">模型</th>
               <th class="h-10 px-4 text-right align-middle text-sm font-medium text-muted-foreground">Prompt Tokens</th>
               <th class="h-10 px-4 text-right align-middle text-sm font-medium text-muted-foreground">Completion Tokens</th>
@@ -138,7 +139,7 @@ function changePageSize(event: Event) {
           <tbody class="divide-y divide-border">
             <!-- Loading state -->
             <tr v-if="loading">
-              <td colspan="6" class="px-4 py-8 text-center text-muted-foreground">
+              <td colspan="7" class="px-4 py-8 text-center text-muted-foreground">
                 <div class="flex items-center justify-center gap-2">
                   <div class="h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
                   <span>加载中...</span>
@@ -147,7 +148,7 @@ function changePageSize(event: Event) {
             </tr>
             <!-- Empty state -->
             <tr v-else-if="records.length === 0">
-              <td colspan="6" class="px-4 py-8 text-center text-muted-foreground">
+              <td colspan="7" class="px-4 py-8 text-center text-muted-foreground">
                 暂无用量记录
               </td>
             </tr>
@@ -160,6 +161,11 @@ function changePageSize(event: Event) {
             >
               <td class="py-3 px-4 align-middle text-xs text-muted-foreground whitespace-nowrap">
                 {{ formatTimestamp(record.timestamp) }}
+              </td>
+              <td class="py-3 px-4 align-middle">
+                <span class="inline-flex items-center rounded px-2 py-0.5 text-xs font-medium bg-secondary text-secondary-foreground border border-border">
+                  {{ record.api_key_name || '-' }}
+                </span>
               </td>
               <td class="py-3 px-4 align-middle">
                 <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-blue-50 text-blue-700 border border-blue-200">

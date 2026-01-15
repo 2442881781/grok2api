@@ -5,9 +5,19 @@
  */
 import { computed } from 'vue'
 import UiSelect from '@/components/ui/Select.vue'
-import type { UsageFilters } from '@/types'
+import type { UsageFilters, ProviderName } from '@/types'
 import type { SelectOption } from '@/components/ui/Select.vue'
 import { Calendar, Filter, RotateCcw, Server } from 'lucide-vue-next'
+
+/** 供应商显示名称映射（与凭证管理保持一致） */
+const PROVIDER_DISPLAY_NAMES: Record<ProviderName, string> = {
+  grok: 'xAI',
+  openai: 'OpenAI',
+  claude: 'Anthropic',
+  gemini: 'Google AI',
+  kiro: 'Kiro (AWS)',
+  'vertex-gemini': 'Vertex AI'
+}
 
 export interface UsageFiltersProps {
   /** 当前筛选条件 */
@@ -15,7 +25,7 @@ export interface UsageFiltersProps {
   /** 可用模型列表 */
   models: string[]
   /** 可用供应商列表 */
-  providers: string[]
+  providers: ProviderName[]
   /** 是否禁用 */
   disabled?: boolean
 }
@@ -36,7 +46,7 @@ const providerOptions = computed<SelectOption[]>(() => [
   { value: '', label: '全部供应商' },
   ...props.providers.map(provider => ({
     value: provider,
-    label: provider
+    label: PROVIDER_DISPLAY_NAMES[provider] || provider
   }))
 ])
 
@@ -67,7 +77,7 @@ function updateEndDate(event: Event) {
 function updateProvider(value: string | number) {
   emit('update:modelValue', {
     ...props.modelValue,
-    provider: (value as string) || null
+    provider: (value as ProviderName) || null
   })
 }
 

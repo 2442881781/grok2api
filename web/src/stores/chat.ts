@@ -41,7 +41,7 @@ export const useChatStore = defineStore('chat', () => {
    */
   const groupedModels = computed((): ModelGroup[] => {
     const groups: Record<string, ModelGroup> = {}
-    
+
     for (const modelInfo of availableModels.value) {
       if (!groups[modelInfo.provider]) {
         groups[modelInfo.provider] = {
@@ -52,9 +52,9 @@ export const useChatStore = defineStore('chat', () => {
       }
       groups[modelInfo.provider].models.push(modelInfo)
     }
-    
+
     // 按 provider 名称排序
-    return Object.values(groups).sort((a, b) => 
+    return Object.values(groups).sort((a, b) =>
       a.provider_display.localeCompare(b.provider_display)
     )
   })
@@ -74,12 +74,12 @@ export const useChatStore = defineStore('chat', () => {
   async function fetchModels(customApiKey?: string): Promise<void> {
     modelsLoading.value = true
     modelsError.value = null
-    
+
     try {
       const models = await chatApi.getModelsFromApi(customApiKey)
       if (models.length > 0) {
         availableModels.value = models
-        
+
         // 如果当前模型不在列表中，选择默认模型
         if (!models.find(m => m.id === model.value)) {
           const defaultModel = models.find(m => m.is_default) || models[0]
@@ -165,7 +165,7 @@ export const useChatStore = defineStore('chat', () => {
     if (availableModels.value.length === 0) {
       return undefined
     }
-    
+
     // 当前模型不可用，选择默认模型或第一个可用模型
     const defaultModel = availableModels.value.find(m => m.is_default) || availableModels.value[0]
     if (defaultModel && model.value !== defaultModel.id) {
@@ -193,51 +193,191 @@ export const useChatStore = defineStore('chat', () => {
    * Requirements: 5.2
    * @param content 消息内容
    * @param customApiKey 自定义 API Key（可选）
+   * @param credential 凭证值（可选，优先于 API Key）
+   * @param images 图片数组（可选）
+   * @param apiFormat API 格式 ('openai' | 'gemini')
    */
-  async function sendMessage(content: string, customApiKey?: string): Promise<void> {
-    if (!content.trim() || loading.value) return
+  async function sendMessage(
+    content: string,
+    customApiKey?: string,
+    credential?: string,
+    images?: Array<{ base64: string; type: string }>,
+    apiFormat: 'openai' | 'gemini' = 'openai',
+    autoExecuteTools: boolean = false
+  ): Promise<void> {
+    if ((!content.trim() && (!images || images.length === 0)) || loading.value) return
 
-    // 添加用户消息
-    addMessage('user', content)
+    // 构建用户消息内容
+    let userContent: string | Array<{ type: string; text?: string; image_url?: { url: string } }>
 
-    // 准备发送的消息（不包含时间戳）
-    const apiMessages: ChatMessage[] = messages.value.map(m => ({
+    if (images && images.length > 0) {
+      // 多模态消息：包含文本和图片
+      userContent = []
+      if (content.trim()) {
+        userContent.push({ type: 'text', text: content })
+      }
+      for (const img of images) {
+        userContent.push({
+          type: 'image_url',
+          image_url: { url: img.base64 }  // base64 已经是 data:image/xxx;base64,xxx 格式
+        })
+      }
+    } else {
+      // 纯文本消息
+      userContent = content
+    }
+
+    // 添加用户消息（显示用纯文本）
+    const displayContent = images && images.length > 0
+      ? `${content}${content ? '\n' : ''}[已上传 ${images.length} 张图片]`
+      : content
+    addMessage('user', displayContent)
+
+    // 准备发送的消息
+    const apiMessages: ChatMessage[] = messages.value.slice(0, -1).map(m => ({
       role: m.role,
       content: m.content
     }))
+
+    // 添加当前消息（包含图片）
+    apiMessages.push({
+      role: 'user',
+      content: userContent as any
+    })
 
     loading.value = true
     streamingContent.value = ''
 
     try {
-      await chatApi.sendChatMessageStream(
-        apiMessages,
-        model.value,
-        // onChunk: 累积流式内容
-        (chunk: string) => {
-          streamingContent.value += chunk
-        },
-        // onDone: 完成时添加助手消息
-        () => {
-          if (streamingContent.value) {
-            addMessage('assistant', streamingContent.value)
+      if (apiFormat === 'gemini') {
+        // Gemini Logic
+        console.log('[ChatStore] Sending using Gemini Native format')
+
+        // 转换消息格式
+        const geminiContents = apiMessages.map(msg => {
+          let role = msg.role === 'assistant' ? 'model' : 'user'
+          if (msg.role === 'system') role = 'user'
+
+          const parts: any[] = []
+          if (Array.isArray(msg.content)) {
+            (msg.content as any[]).forEach((item: any) => {
+              if (item.type === 'image_url') {
+                const matches = item.image_url.url.match(/^data:(.+);base64,(.+)$/)
+                if (matches) {
+                  parts.push({ inline_data: { mime_type: matches[1], data: matches[2] } })
+                }
+              } else if (item.type === 'text') {
+                parts.push({ text: item.text })
+              }
+            })
+          } else {
+            parts.push({ text: msg.content as string })
           }
-          streamingContent.value = ''
-          loading.value = false
-        },
-        // onError: 错误处理
-        (error: Error) => {
-          console.error('Chat error:', error)
-          if (streamingContent.value) {
-            // 保存已接收的部分内容
-            addMessage('assistant', streamingContent.value + '\n\n[响应中断]')
+          return { role, parts }
+        })
+
+        if (autoExecuteTools) {
+          // 非流式模式 (支持工具执行)
+          const result = await chatApi.sendGeminiNativeMessage(
+            geminiContents,
+            model.value,
+            customApiKey,
+            credential,
+            true
+          )
+
+          let finalContent = ''
+
+          // 新格式：直接 text 字段
+          if (result.text) {
+            finalContent = result.text
           }
-          streamingContent.value = ''
+          // 旧格式：嵌套在 candidates 中
+          else if (result.candidates?.[0]?.content?.parts) {
+            result.candidates[0].content.parts.forEach((p: any) => {
+              if (p.text) finalContent += p.text
+            })
+          }
+
+          // 新格式：直接 images 数组
+          if (result.images && result.images.length > 0) {
+            result.images.forEach((img: any) => {
+              finalContent += `\n\n![Generated Image](${img.url})`
+            })
+          }
+
+          // 兼容旧格式：tool_results 中的图片和错误
+          if (result.tool_results) {
+            result.tool_results.forEach((tr: any) => {
+              if (tr.result?.images && tr.result.images.length > 0) {
+                tr.result.images.forEach((img: any) => {
+                  finalContent += `\n\n![Generated Image](${img.url})`
+                })
+              } else if (tr.result?.error) {
+                // 显示工具执行错误
+                finalContent += `\n\n⚠️ **图片生成失败**: ${tr.result.error}`
+                if (tr.result.hint) {
+                  finalContent += `\n💡 ${tr.result.hint}`
+                }
+              }
+            })
+          }
+
+          if (finalContent) addMessage('assistant', finalContent)
+          else addMessage('assistant', '[无文本响应]')
           loading.value = false
-          throw error
-        },
-        customApiKey
-      )
+        } else {
+          // 流式模式
+          await chatApi.sendGeminiNativeMessageStream(
+            geminiContents,
+            model.value,
+            (chunk) => { streamingContent.value += chunk },
+            () => {
+              if (streamingContent.value) addMessage('assistant', streamingContent.value)
+              streamingContent.value = ''
+              loading.value = false
+            },
+            (error) => {
+              console.error('Gemini Chat error:', error)
+              if (streamingContent.value) addMessage('assistant', streamingContent.value + '\n\n[响应中断-Gemini]')
+              streamingContent.value = ''
+              loading.value = false
+              throw error
+            },
+            customApiKey,
+            credential,
+            undefined,
+            false // auto_execute_tools = false
+          )
+        }
+      } else {
+        // OpenAI Logic
+        await chatApi.sendChatMessageStream(
+          apiMessages,
+          model.value,
+          (chunk: string) => {
+            streamingContent.value += chunk
+          },
+          () => {
+            if (streamingContent.value) {
+              addMessage('assistant', streamingContent.value)
+            }
+            streamingContent.value = ''
+            loading.value = false
+          },
+          (error: Error) => {
+            console.error('Chat error:', error)
+            if (streamingContent.value) {
+              addMessage('assistant', streamingContent.value + '\n\n[响应中断]')
+            }
+            streamingContent.value = ''
+            loading.value = false
+            throw error
+          },
+          customApiKey,
+          credential
+        )
+      }
     } catch (error) {
       loading.value = false
       streamingContent.value = ''
@@ -276,5 +416,12 @@ export const useChatStore = defineStore('chat', () => {
     addMessage,
     sendMessage,
     clearMessages
+  }
+}, {
+  // 持久化配置：只保存消息和模型选择
+  persist: {
+    key: 'chat-store',
+    storage: localStorage,
+    pick: ['messages', 'model']
   }
 })
